@@ -340,6 +340,27 @@ def test_summer_scope_uses_explicit_placement_dates(store,job,title,dates,accept
             eligible(candidate,store.settings(),store.facts())
 
 
+@pytest.mark.parametrize('title,description,accepted',[
+    ('Software Engineer Intern (2027)', '<h3>Available Terms</h3><li>Winter/Spring (January - May 2027)</li><li>Summer (<strong>May – September 2027</strong>)</li>', True),
+    ('Software Engineer - 2027 Interns', 'Example Labs is seeking software engineering summer interns to join our team in 2027.', True),
+    ('Software Engineer Intern - Summer', 'Looking for summer interns to join our engineering team in 2027.', True),
+    ('Software Engineer Intern (2028)', 'Seeking summer interns to join our team in 2027.', False),
+    ('Software Engineer Intern - Winter 2027', 'Seeking summer interns to join our team in 2027.', False),
+    ('Software Engineer Intern', 'Summer (May - September 2026)', False),
+    ('Software Engineer Intern', 'Read our blog written by summer interns who joined our team in 2027.', False),
+    ('Software Engineer Intern', 'Summer (May - September 2026)\nSummer (May - September 2027)', False),
+])
+def test_summer_scope_reads_named_cohorts_from_the_employer(job,title,description,accepted):
+    from hireme.policy import listing_scope
+    candidate={**job,'title':title,'description':description,'employment_type':'Intern'}
+    settings={'seniority':['summer-internship'],'roles':['software']}
+    if accepted:
+        assert listing_scope(candidate,settings)==('internship',True)
+    else:
+        with pytest.raises(Blocked,match='internship_out_of_scope'):
+            listing_scope(candidate,settings)
+
+
 @pytest.mark.parametrize('apostrophe',["'",'’'])
 def test_short_summer_year_requires_full_posting_year_and_checks_availability(store,job,apostrophe):
     store.update_settings({'seniority':['summer-internship']})

@@ -48,6 +48,18 @@ def board_sources(repo,ats=None,limit=None,store=None):
     return [(a,s) for s in sorted(slugs) for a in (ats or ("ash","gh","lv"))]
 
 
+def _greenhouse_location(job):
+    location=(job.get('location') or {}).get('name','')
+    if not isinstance(location,str) or location.casefold().strip() not in {'in-office','in office','on-site','onsite'}:
+        return location or ''
+    offices=job.get('offices') or []
+    if not isinstance(offices,list):return location
+    locations=[office.get('location') for office in offices if isinstance(office,dict)]
+    if not locations or len(locations)!=len(offices) or any(not isinstance(place,str) or not place.strip() for place in locations):
+        return location
+    return '; '.join(dict.fromkeys(place.strip() for place in locations))
+
+
 def probe(net,ats,slug):
     out=[]
     if ats=="ash":
@@ -74,7 +86,7 @@ def probe(net,ats,slug):
                 # public link points at a custom careers website.
                 if not str(j.get("id","")).isdigit(): raise ValueError("Invalid Greenhouse requisition ID")
                 url=f"https://job-boards.greenhouse.io/{slug}/jobs/{j['id']}"
-            out.append(posting(url,slug,j["title"],j.get("location",{}).get("name", ""),f"gh:{slug}",j.get("content", "")))
+            out.append(posting(url,slug,j["title"],_greenhouse_location(j),f"gh:{slug}",j.get("content", "")))
     elif ats=="lv":
         from .ats_adapters import lever_posting_text
         d=net.json(f"https://api.lever.co/v0/postings/{slug}?mode=json")

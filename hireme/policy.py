@@ -8,7 +8,7 @@ from .util import Blocked, company_normalizer
 # Bump when eligibility semantics change, independently of form/answer mapping.
 ELIGIBILITY_VERSION = 16
 CITIZENSHIP_VERSION = 2
-SUMMER_SCOPE_VERSION = 2
+SUMMER_SCOPE_VERSION = 3
 
 LOCATIONS = {
  "San Francisco Bay Area": r"san francisco|\bsf\b|bay area|palo alto|mountain view|menlo park|redwood city|san mateo|sunnyvale|santa clara|san jose|oakland|berkeley|cupertino|foster city|emeryville|burlingame",
@@ -204,6 +204,22 @@ _SUMMER_INTERNSHIP_DATES = re.compile(
     r'(May|June) (\d{1,2})\s+(?:to|through)\s+(July|August) (\d{1,2})'
     r'(?:,?\s+(20\d{2}))?(?=[ \t]*(?:[.\r\n]|$))', re.I,
 )
+_SUMMER_COHORT_MONTHS = re.compile(
+    r'(?im)^[ \t]*(?:[-•]\s*)?Summer\s*\(\s*(?:May|June)\s*[-–—]\s*'
+    r'(?:July|August|September)\s+(20\d{2})\s*\)[ \t]*[.!]?[ \t]*$'
+)
+_SUMMER_INTERN_RECRUITMENT = re.compile(
+    r"\b(?:seek(?:s|ing)?|looking for|hir(?:es|ing)|recruit(?:s|ing)?)\s+"
+    r"[^.!?;\n]{0,70}?\bsummer\s+interns?\s+to\s+join\s+(?:our|the)\s+"
+    r"(?:[\w-]+\s+){0,4}team\s+in\s+(20\d{2})\b", re.I,
+)
+
+
+def _summer_cohort_years(description):
+    from .ats_adapters import posting_html_text
+    text=posting_html_text(description) if '<' in description else description
+    expressions=(_SUMMER_COHORT_MONTHS,_SUMMER_INTERN_RECRUITMENT)
+    return {match[1] for expression in expressions for match in expression.finditer(text)}
 
 
 def _internship_calendar_title(job):
@@ -219,6 +235,7 @@ def _internship_calendar_title(job):
 def _summer_2027(job):
     title=_internship_calendar_title(job)
     description=job.get('description','')
+    title_years=set(re.findall(r'\b20\d{2}\b',title))
     seasons=set(re.findall(r'\b(winter|spring|summer|fall|autumn)\b',title,re.I))
     if seasons:
         # A slash title can advertise separate cohorts. Require the employer's
@@ -233,13 +250,17 @@ def _summer_2027(job):
             return True
         # Title intent wins over a different program mentioned in body prose:
         # "Software Intern (2027 Start) - Winter" is not a summer posting.
-        return {s.casefold() for s in seasons}=={'summer'} and bool(re.search(r'\b2027\b',title))
+        if {s.casefold() for s in seasons}!={'summer'} or title_years-{'2027'}:return False
+        return title_years=={'2027'} or (
+            not re.search(r"['’]\d{2}\b",title) and _summer_cohort_years(description)=={'2027'}
+        )
+    if title_years-{'2027'}:return False
     if re.search(r'\bsummer\s*2027\b|\b2027\s*summer\b',description,re.I):return True
+    if _summer_cohort_years(description)=={'2027'}:return True
     # Some employers give the placement dates without a season label. A
     # yearless range needs the year in the posting title, never a feed tag.
     match=_SUMMER_INTERNSHIP_DATES.search(description)
-    title_years=set(re.findall(r'\b20\d{2}\b',title))
-    if not match or title_years-{'2027'} or (match[5] or next(iter(title_years),None))!='2027':return False
+    if not match or (match[5] or next(iter(title_years),None))!='2027':return False
     months={'may':5,'june':6,'july':7,'august':8}
     try:
         date(2027,months[match[1].lower()],int(match[2]))

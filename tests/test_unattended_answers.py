@@ -2,7 +2,7 @@ import pytest
 
 from hireme.answers import resolve, validate_package, _discovery_answer
 from hireme.job_holds import hold, ready
-from hireme.util import Blocked
+from hireme.util import Blocked, digest
 
 
 @pytest.mark.parametrize('source', ['gh:coinbase', 'official_board'])
@@ -31,6 +31,32 @@ def test_confirmed_imc_application_supersedes_the_earlier_no(store,job,monkeypat
 def question(label):
     return {'label': label, 'type': 'select', 'required': True,
             'options': ['Yes', 'No'], 'maxlength': -1}
+
+
+def test_confirmed_age_answers_question_with_a_minimum_age_notice(store,job):
+    store.put_facts({'over_18':'Yes'})
+    field=question('Are you 18 years or older? If you are under 18, hire is subject to verification that you are of minimum and legal age*')
+    answer=resolve(store,job['host'],field,context=job)
+    assert answer['value']=='Yes'
+    assert answer['provenance']['fact_key']=='over_18'
+
+
+@pytest.mark.parametrize('preference',['No','Yes'])
+def test_declining_sms_can_decline_combined_messaging_without_granting_consent(store,job,package,preference):
+    store.put_facts({'sms':preference})
+    field=question('Would you like to receive communications via SMS and/or WhatsApp to the number provided on your application? Message & data rates may apply.')
+    if preference=='Yes':
+        with pytest.raises(Blocked,match='missing_fact'):
+            resolve(store,job['host'],field,context=job)
+    else:
+        answer=resolve(store,job['host'],field,context=job)
+        assert answer['value']=='No'
+        assert answer['provenance']['fact_key']=='sms'
+        package.update(answers=[answer],steps=[],facts_hash=digest(store.facts()))
+        validate_package(store,job,package)
+        store.put_facts({'sms':'Yes'})
+        with pytest.raises(Blocked):
+            validate_package(store,job,package)
 
 
 @pytest.mark.parametrize('label', ['Still Student?', 'Are you currently a student?'])
@@ -75,6 +101,53 @@ def test_branded_careers_source_uses_posting_provenance():
     answer = _discovery_answer('How did you hear about this role?', options, context)
     assert answer == {'value': 'Grow website/careers page',
                       'provenance': {'job_source': 'ash:grow-therapy'}}
+
+
+@pytest.mark.parametrize('option',['Corporate Website','Other (none of the above)'])
+def test_board_discovery_can_pick_a_compatible_source_choice(option):
+    context={'source':'gh:acme','company':'Acme'}
+    assert _discovery_answer('How did you hear about this job?',['Referral',option],context)=={
+        'value':option,'provenance':{'job_source':'gh:acme'}}
+
+
+def test_closest_graduation_uses_month_distance_only_when_requested(store,job):
+    store.put_facts({'graduation':'2028-05'})
+    field={**question('When do you expect to graduate? (Select the closest date.)'),
+           'options':['Before 2027','December 2027','June 2028','December 2028']}
+    answer=resolve(store,job['host'],field,context=job)
+    assert answer['value']=='June 2028'
+    with pytest.raises(Blocked,match='option_mismatch'):
+        resolve(store,job['host'],{**field,'options':['April 2028','June 2028']},context=job)
+
+
+def test_summer_term_selection_requires_the_availability_fact_and_matching_posting(store,job):
+    store.update_settings({'contextual_preferences':True})
+    store.put_facts({'earliest_start':'2027-05','summer_2027_available':'Yes'})
+    summer='Summer (May - September 2027)'
+    field={**question('Which term(s) are you available to intern?'),
+           'options':['Winter/Spring (January - May 2027)',summer]}
+    assert resolve(store,job['host'],field,context=job)['value']==summer
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],field,context={**job,'title':'Software Engineer Intern Winter 2027'})
+
+
+def test_citizenship_answers_exact_us_student_visa_question(store,job):
+    store.put_facts({'citizenship':'United States'})
+    field=question('Are you a student in F-1 status who plans to work pursuant to curricular practical training (CPT), or optional practical training (OPT)?')
+    assert resolve(store,job['host'],field,context=job)['value']=='No'
+    store.put_facts({'temporary_work_authorization':'Yes'})
+    with pytest.raises(Blocked,match='mapping_review'):
+        resolve(store,job['host'],field,context=job)
+
+
+def test_returning_to_school_uses_confirmed_enrollment_and_internship_dates(store,job,monkeypatch):
+    monkeypatch.setattr('hireme.util.now',lambda:'2026-11-21T20:00:00+00:00')
+    store.put_facts({'school':'Example University','college_start':'2025-08','internship_end':'2027-08-25'})
+    field=question('Are you currently enrolled in a university or program and will return to the program upon completion of internship?')
+    assert resolve(store,job['host'],field,context=job)['value']=='Yes'
+    store.put_facts({'graduation':'2027-08'})
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],field,context=job)
 
 
 @pytest.mark.parametrize('choice',['Job Board Not Listed','Other Job Board'])

@@ -7,7 +7,7 @@ from .field_context import binding as contextual_binding, save_binding, present,
 from .answer_context import GENERIC_WORK_COUNTRY, employment_country_question, work_country_location, us_city_location
 
 # Bump when deterministic resolution changes so unattempted holds can recheck.
-AUTOMATIC_ANSWER_VERSION = 22
+AUTOMATIC_ANSWER_VERSION = 23
 WRITING_SOURCE_VERSION = 4
 STUDENT_QUESTION=re.compile(r'(?:still student|are you (?:currently |still )?a student)[? *]*',re.I)
 
@@ -106,6 +106,7 @@ def field_key(label):
     if re.fullmatch(r'(?:are you actively maintaining|do you (?:actively )?(?:hold|maintain)) (?:any )?securities licenses',label):return 'securities_licenses'
     if re.fullmatch(r'(?:alternate|alternative|secondary|additional|other|backup) e-?mail(?: address)?',label):return 'alternate_email'
     if re.fullmatch(r'(?:at the time of application,? )?are you (?:18\+ years of age|18 or older|at least 18 years (?:old|of age))',label):return 'over_18'
+    if re.fullmatch(r'are you 18 years or older(?:\? if you are under 18, hire is subject to verification that you are of minimum and legal age\.?)?',label):return 'over_18'
     if re.fullmatch(r'are you willing and able to work nights and weekends',label):return 'nights_weekends'
     if re.fullmatch(r'do you have experience working with robots',label):return 'robots_experience'
     if re.fullmatch(r'have you worked with humanoids',label):return 'humanoids_experience'
@@ -366,7 +367,7 @@ def _discovery_answer(label, options, context):
         answer=names.get(source.split(':',1)[0]) if ':' in source else 'Your careers page.' if employer_board else None
         return {'value':answer,'provenance':{'job_source':source}} if answer else None
     normal=lambda x:re.sub(r'[^a-z0-9]','',x.casefold())
-    preferred=['companywebsite','companycareerssite','companycareerspage','careerpage','careerspage','careerswebsite','website'] if employer_board else ['jobboard','onlinejobboard','jobboardsocialmedia']
+    preferred=['companywebsite','corporatewebsite','companycareerssite','companycareerspage','careerpage','careerspage','careerswebsite','website'] if employer_board else ['jobboard','onlinejobboard','jobboardsocialmedia']
     if source.startswith('simplify:'):
         preferred=['simplify','simplifyjobs',*preferred,'jobboardnotlisted','otherjobboard','careernetworkingwebsite','othercareersite']
     company=normal(context.get('company',''))
@@ -380,7 +381,7 @@ def _discovery_answer(label, options, context):
         preferred=[brand+kind for brand in brands for kind in
                    ('careerswebsite','careerssite','careerspage','websitecareerspage','website','com')]+preferred
     unions=[x for x in options if re.search(r'(?:/|\bor\b)\s*(?:online )?job board\s*$',x,re.I)]
-    for candidate in preferred+['other']:
+    for candidate in preferred+['other','othernoneoftheabove']:
         matches=[x for x in options if normal(x)==candidate]
         if len(matches)==1:return {'value':matches[0],'provenance':{'job_source':source}}
     if len(unions)==1:return {'value':unions[0],'provenance':{'job_source':source}}
@@ -394,6 +395,17 @@ def _adult_or_permit_answer(store,field):
     if not fact or fact['value']!='Yes':return None
     if field.get('options') and field['options'].count('Yes')!=1:return None
     return {'value':'Yes','provenance':{'adult_disjunction_revision':fact['revision']}}
+
+
+def _combined_messaging_decline(store,field):
+    label=' '.join(field['label'].split())
+    if not re.match(r'^Would you like to receive communications via SMS and/or WhatsApp to the number provided on your application\?',label,re.I):return None
+    options=field.get('options',[])
+    if len(options)!=2 or {option.casefold() for option in options}!={'yes','no'}:return None
+    preference=store.facts().get('sms')
+    if not preference or preference['value']!='No':return None
+    value=next(option for option in options if option.casefold()=='no')
+    return {'value':value,'provenance':{'fact_key':'sms','revision':preference['revision']}}
 
 
 def _phone_country_answer(store,field):
@@ -423,6 +435,18 @@ def _employer_authorization_support(store,field,context):
     if options and options.count('No')!=1:return None
     return {'value':'No','provenance':{'employer_authorization_support':{
         key+'_revision':facts[key]['revision'] for key in premises}}}
+
+
+def _student_visa_answer(store,field,context):
+    label=' '.join(field['label'].split()).rstrip(' *✱')
+    if not re.fullmatch(r'Are you a student in F-1 status who plans to work pursuant to curricular practical training \(CPT\), or optional practical training \(OPT\)\?',label,re.I):return None
+    if not _us_location(work_country_location(context)) or set(field.get('options',[]))!={'Yes','No'}:return None
+    facts=store.facts()
+    citizenship=facts.get('citizenship')
+    if not citizenship or re.sub(r'[^a-z]','',citizenship['value'].casefold()) not in {'us','usa','unitedstates','unitedstatesofamerica'}:return None
+    if facts.get('temporary_work_authorization',{}).get('value')=='Yes':
+        raise Blocked('mapping_review','Conflicting US citizenship and temporary work-status facts')
+    return {'value':'No','provenance':{'citizenship_revision':citizenship['revision']}}
 
 
 def _us_eeo_ethnicity(store,field,context):
@@ -632,6 +656,16 @@ def _context_preference(store, label, options, context, field=None):
                 matches=[x for x in options if normalize(x)==term]
                 if term in languages and len(matches)==1:
                     value=matches[0];evidence={'skills_revision':skills['revision']};break
+    elif re.fullmatch(r'which term(?:\(s\)|s)? are you available to intern[? *✱]*',low):
+        from .policy import _SUMMER_COHORT_MONTHS, _summer_2027, employment_kind
+        availability=facts.get('summer_2027_available')
+        start=facts.get('earliest_start')
+        if (availability and availability['value']=='Yes' and start and start['value'] in {'2027-05','2027-06'}
+                and employment_kind(context)=='internship' and _summer_2027(context)):
+            choices=[option for option in options if (match:=_SUMMER_COHORT_MONTHS.fullmatch(option.strip())) and match[1]=='2027']
+            if len(choices)==1:
+                value=choices[0]
+                evidence={'summer_2027_available_revision':availability['revision'],'earliest_start_revision':start['revision']}
     elif (re.search(r'\bcohorts?\b',low) and re.search(r'\binternships?\b',low)
           and re.search(r'choose which cohort works best for you',low)
           and facts.get('summer_2027_available',{}).get('value')=='Yes'
@@ -706,6 +740,15 @@ def _routine_logistics(store, field, context):
     label=' '.join(field['label'].casefold().split()).rstrip(' *✱?:')
     facts=store.facts()
     ats=context.get('field_context',{}).get('ats')
+    if label=='are you currently enrolled in a university or program and will return to the program upon completion of internship':
+        from .policy import employment_kind
+        end=facts.get('internship_end');graduation=facts.get('graduation')
+        if (employment_kind(context)=='internship' and end and graduation
+                and end['value'][:7]<graduation['value'] and set(field.get('options',[]))=={'Yes','No'}):
+            answer=_current_enrollment(store,'Are you currently enrolled in a degree program?',field['options'])
+            if answer:
+                answer['provenance']['internship_end_revision']=end['revision']
+                return answer
     if (ats in {'Ashby','Lever'} and label=='if you selected other, please specify below' and field.get('required')
             and field.get('type') in {'text','textarea'} and not field.get('options')):
         previous=context.get('previous_answers',[])
@@ -776,6 +819,23 @@ def _graduation_confirmation(store, field):
     return {'value':'Yes' if result else 'No','provenance':{'graduation_window_revision':graduation['revision']}}
 
 
+def _closest_graduation_month(store,field):
+    label=' '.join(field['label'].casefold().split()).rstrip(' *✱')
+    if not re.search(r'\b(?:expect to graduate|expected graduation(?: date)?)\b.*\bselect the closest date\b',label):return None
+    graduation=store.facts().get('graduation')
+    if not graduation or not re.fullmatch(r'20\d{2}-\d{2}',graduation['value']):return None
+    from .graduation import endpoint
+    year,month=map(int,graduation['value'].split('-'))
+    actual=year*12+month-1
+    choices=[(bounds[0],option) for option in field.get('options',[])
+             if (bounds:=endpoint(option)) and bounds[0]==bounds[1]]
+    if not choices or not min(point for point,_ in choices)<=actual<=max(point for point,_ in choices):return None
+    distance=min(abs(point-actual) for point,_ in choices)
+    nearest=[option for point,option in choices if abs(point-actual)==distance]
+    if len(nearest)!=1:raise Blocked('option_mismatch',field['label'])
+    return {'value':nearest[0],'provenance':{'closest_graduation_revision':graduation['revision']}}
+
+
 def _role_answer(label, options, context, store):
     if not re.search(r'(?:which|what).{0,40}(?:position|role|internship).{0,40}(?:apply|applying|interested)|(?:position|role|internship).{0,30}applying',label,re.I):return None
     title=context.get('title','')
@@ -811,7 +871,7 @@ def _fits_writing_limits(value, field, context=None):
 
 
 def _compatible_binding(key, label):
-    if key in {'active_top_secret','internship_start','internship_end','sat_score','sat_superscore','high_school_graduation'}:
+    if key in {'active_top_secret','internship_start','internship_end','sat_score','sat_superscore','high_school_graduation','over_18'}:
         return field_key(label)==key
     if key in {'college_start','graduation'} and field_key(label)==key:return True
     terms={
@@ -854,7 +914,6 @@ def _compatible_binding(key, label):
         'government_official':r'government official|public (?:position|function)|politically exposed|holding such a position',
         'finra_registered':r'^are you (?:currently )?registered with finra[? *]*$',
         'securities_licenses':r'^(?:are you actively maintaining|do you (?:actively )?(?:hold|maintain)) (?:any )?securities licenses[? *]*$',
-        'over_18':r'^(?:at the time of application,? )?are you (?:18\+ years of age|18 or older|at least 18 years (?:old|of age))[? *]*$',
         'fulltime_start':r'^when will you be available to work as a full.time,? permanent employee\?|^if offered a full.time position upon graduation,? what is your earliest available start date[? *]*$|^if given a return offer(?: \(not guaranteed\))?,? what year would you be able to start[? *]*$',
         'nights_weekends':r'^are you willing and able to work nights and weekends[? *]*$',
         'robots_experience':r'^do you have experience working with robots[? *]*$',
@@ -1205,10 +1264,13 @@ def resolve(store, host, field, provider=None, context=None):
     # must use the explicit fact, including when older model writing is cached.
     explicit_year=field_key(label)=='high_school_graduation_year'
     exact_name=field.get('type')=='text' and field_key(label)=='full_name' and 'full_name' in store.facts()
-    graduation_confirmation=_graduation_confirmation(store,field)
+    graduation_confirmation=_graduation_confirmation(store,field) or _closest_graduation_month(store,field)
     saved=None if graduation_confirmation or student_confirmation else store.saved_answer(host,label,options,field=field,context=context)
     if not saved:
-        ordinary=_adult_or_permit_answer(store,field) or _phone_country_answer(store,field) or _employer_authorization_support(store,field,context) or _us_eeo_ethnicity(store,field,context)
+        ordinary=(_adult_or_permit_answer(store,field) or _combined_messaging_decline(store,field)
+                  or _student_visa_answer(store,field,context)
+                  or _phone_country_answer(store,field) or _employer_authorization_support(store,field,context)
+                  or _us_eeo_ethnicity(store,field,context))
         if ordinary:
             store.resolve_known_question(host,label,options,field=field,context=context)
             return {'field':field,**ordinary}

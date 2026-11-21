@@ -15,6 +15,19 @@ def test_source_failure_keeps_candidates(store,job):
     assert store.db.execute('SELECT status FROM sources').fetchone()[0]=='error'
 
 
+def test_greenhouse_in_office_modality_uses_published_office_location():
+    from hireme.discovery import probe
+    class Network:
+        def json(self,url):
+            return {'jobs':[
+                {'id':1,'title':'Software Engineer Intern','absolute_url':'https://job-boards.greenhouse.io/acme/jobs/1',
+                 'location':{'name':'In-Office'},'offices':[{'location':'Austin, TX, United States'}]},
+                {'id':2,'title':'Software Engineer Intern','absolute_url':'https://job-boards.greenhouse.io/acme/jobs/2',
+                 'location':{'name':'Remote'},'offices':[{'location':'Austin, TX, United States'}]},
+            ]}
+    assert [job['location'] for job in probe(Network(),'gh','acme')]==['Austin, TX, United States','Remote']
+
+
 def test_list_feed_failure_records_error_without_watermark(store):
     class Net:
         context=None

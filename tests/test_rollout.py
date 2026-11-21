@@ -106,10 +106,10 @@ def test_restricted_rollout_rejects_local_confirmed_flag_without_native_proof(st
 
 @pytest.mark.parametrize('limits,accepted',[
     ({'max_per_cycle':3,'max_per_day':10,'max_attempts_per_cycle':8},True),
-    ({'max_per_cycle':3,'max_per_day':20,'max_attempts_per_cycle':8},True),
-    ({'max_per_cycle':4,'max_per_day':10,'max_attempts_per_cycle':8},False),
-    ({'max_per_cycle':3,'max_per_day':21,'max_attempts_per_cycle':8},False),
-    ({'max_per_cycle':3,'max_per_day':10,'max_attempts_per_cycle':9},False),
+    ({'max_per_cycle':10,'max_per_day':20,'max_attempts_per_cycle':20},True),
+    ({'max_per_cycle':11,'max_per_day':20,'max_attempts_per_cycle':20},False),
+    ({'max_per_cycle':10,'max_per_day':21,'max_attempts_per_cycle':20},False),
+    ({'max_per_cycle':10,'max_per_day':20,'max_attempts_per_cycle':21},False),
 ])
 def test_twenty_daily_rollout_retains_submission_and_attempt_ceilings(store,job,package,monkeypatch,limits,accepted):
     store.update_settings({'allowed_application_ats':['lever'],'stop_on_uncertain_outcome':True,
@@ -117,7 +117,7 @@ def test_twenty_daily_rollout_retains_submission_and_attempt_ceilings(store,job,
     aid=store.prepare(job,package);store.begin_submit(aid);store.finish(aid,'confirmed','Synthetic receipt')
     monkeypatch.setattr('hireme.application_evidence.snapshot',lambda s,identity:{'ats':'lever','verification_method':'native_ats_acknowledgement','attempt_id':identity})
     if not accepted:
-        with pytest.raises(ValueError,match='twenty submissions per day'):commission(store,'restricted')
+        with pytest.raises(ValueError,match='20 submissions per day'):commission(store,'restricted')
     else:
         record=commission(store,'restricted')
         assert record['proofs']=={'lever':aid}
@@ -143,6 +143,42 @@ def test_uncertain_outcome_pauses_before_next_role(store,job,package):
     with pytest.raises(Blocked,match='uncertain_outcome_stop'):
         cycle(store,Path('.'),discover=False,browser_factory=Browser)
     assert len(visited)==1 and not store.settings()['live_enabled']
+
+
+def test_restricted_worker_can_complete_two_ten_submission_cycles(store,job,package,monkeypatch):
+    store.update_settings({'allowed_application_ats':['lever'],'stop_on_uncertain_outcome':True,
+                           'target_per_cycle':10,'max_per_cycle':10,'target_per_day':20,'max_per_day':20,
+                           'max_attempts_per_cycle':20})
+    proof=store.prepare(job,package)
+    store.begin_submit(proof)
+    store.finish(proof,'confirmed','Synthetic commissioning receipt')
+    store.db.execute("UPDATE applications SET attempted='2026-01-01T00:00:00+00:00' WHERE id=?",(proof,))
+    monkeypatch.setattr('hireme.application_evidence.snapshot',lambda s,identity:{
+        'ats':'lever','verification_method':'native_ats_acknowledgement','attempt_id':identity})
+    monkeypatch.setattr('hireme.connections.status',lambda *a,**k:{'ready':True})
+    monkeypatch.setattr('hireme.gmail.check_connection',lambda s:None)
+    commission(store,'restricted')
+    for i in range(21):
+        store.upsert_job({**job,'id':digest(i),'url':job['url']+'-'+str(i),'company':'Company '+str(i)})
+    visited=set()
+
+    class FixtureBrowser:
+        def __init__(self,s):self.store=s
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def apply(self,selected,live=True):
+            assert live and selected['id'] not in visited
+            visited.add(selected['id'])
+            aid=self.store.prepare(selected,{**package,'job_id':selected['id'],'url':selected['url']})
+            self.store.begin_submit(aid)
+            self.store.finish(aid,'confirmed','Synthetic employer receipt')
+            return 'confirmed'
+
+    for _ in range(2):
+        run=cycle(store,Path('.'),discover=False,browser_factory=FixtureBrowser)
+        assert (run['confirmed'],run['attempts'],run['shortfall'])==(10,10,0)
+    assert len(visited)==20
+    assert cycle(store,Path('.'),discover=False,browser_factory=FixtureBrowser)['attempts']==0
 
 
 def test_queue_review_keeps_unknown_attempt_and_uncertain_draft(store,job,package,monkeypatch):
