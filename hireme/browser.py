@@ -814,7 +814,7 @@ class Browser:
         if page_requires_manual_work(text):raise Blocked("human_work_sample")
         return text
 
-    def _waitpatchright.sync_api(self,job,accept_verification=True):
+    def _wait_submission_outcome(self,job,accept_verification=True):
         from patchright.sync_api import Error as BrowserError
         # ATS processing routinely exceeds one second, especially on the Pi.
         deadline=time.monotonic()+45
@@ -1482,7 +1482,7 @@ class Browser:
                 # The board forwarded to a custom careers site. Nothing was filled;
                 # open the same application on the ATS's own embedded form.
                 navigation,verified_posting=adapter.embedded(job,checkpoint=self.store.checkpoint,deadline=getattr(self.store,'run_deadline',None))
-                spatchright.sync_apilsplit(navigation).hostname
+                self.current_host=urlsplit(navigation).hostname
                 self.page.goto(navigation,wait_until='domcontentloaded',timeout=45000)
         except Exception as error:
             # Only the initial read navigation is classified for delayed retry.
@@ -1496,7 +1496,7 @@ class Browser:
                 self.store.event('navigation_destination_unavailable',job['id'],{'host':destination})
                 raise Blocked('navigation_failed','Initial public posting destination could not be resolved; no fields were filled') from None
             if isinstance(error,NavigationTimeout) or isinstance(error,NavigationError) and code and code[1] in transient:
-             patchright.sync_apiavigation_failed','Initial posting navigation failed before filling or submission') from error
+                raise Blocked('navigation_failed','Initial posting navigation failed before filling or submission') from error
             if isinstance(error,NavigationError):
                 raise Blocked('posting_navigation_review','Initial posting read failed ('+(code[1] if code else 'browser navigation error')+'); review the job link before retrying') from error
             raise
@@ -1792,7 +1792,7 @@ class Browser:
             before=private_dir(self.store.root/'screenshots')/(self.aid+'-before.jpg')
             self.page.screenshot(path=str(before),type='jpeg',full_page=True)
             if not live:return 'prepared'
-            self._guapatchright.sync_api
+            self._guard(job)
             if not submit.is_enabled():raise Blocked('submit_disabled')
             if (self.current_host in {'jobs.lever.co','jobs.eu.lever.co'} or self.test_url) and self.page.locator('input#hcaptchaResponseInput[name="h-captcha-response"]').count():
                 # A blocked or unavailable SDK leaves Lever's type=button inert.
