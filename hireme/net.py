@@ -28,7 +28,7 @@ class Network:
         self.context=ssl.create_default_context()
         self.opener=urllib.request.build_opener(SafeRedirect(),urllib.request.HTTPSHandler(context=self.context))
 
-    def fetch(self,url,data=None,headers=None,opener=None):
+    def fetch(self,url,data=None,headers=None,opener=None,retry=True):
         if self.checkpoint:self.checkpoint()
         canonical_url(url)
         public=public_host(urlsplit(url).hostname)
@@ -46,9 +46,9 @@ class Network:
                     if len(content)>MAX_BYTES: raise Blocked("response_too_large")
                     return content.decode("utf-8",errors="replace")
             except urllib.error.HTTPError as e:
-                if e.code not in (429,500,502,503,504) or attempt: raise
+                if e.code not in (429,500,502,503,504) or attempt or not retry: raise
                 time.sleep(2)
         raise Blocked("network_error")
 
-    def json(self,url,data=None):
-        return json.loads(self.fetch(url,data))
+    def json(self,url,data=None,retry=True):
+        return json.loads(self.fetch(url,data,retry=retry))

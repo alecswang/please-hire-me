@@ -63,6 +63,27 @@ def test_local_health_checks_running_dashboard_without_systemd(store, monkeypatc
     assert result['failures']==([] if correct_app else ['dashboard_unavailable'])
 
 
+def test_health_uses_the_port_the_dashboard_last_bound(store, monkeypatch):
+    from hireme import health
+    from hireme.util import atomic_json,private_dir
+    probed=[]
+    monkeypatch.setattr(health,'_dashboard_available',lambda port:probed.append(port) or True)
+    assert health.recorded_dashboard_port(store.root)==8766
+    atomic_json(private_dir(store.root/'config')/'dashboard-port.json',{'port':55110})
+    assert health.recorded_dashboard_port(store.root)==55110
+    for bad in ({'port':'55110'},{'port':0},{'port':70000},[]):
+        atomic_json(store.root/'config'/'dashboard-port.json',bad)
+        assert health.recorded_dashboard_port(store.root)==8766
+    atomic_json(store.root/'config'/'dashboard-port.json',{'port':55110})
+    health_ready(store, monkeypatch)
+    monkeypatch.setattr('hireme.release_check._scheduler', lambda _: {
+        'ready': True, 'installed_count': 1, 'enabled': True, 'active': True, 'kind': 'launchd'})
+    monkeypatch.setattr(health.subprocess, 'run', lambda *a, **kw: pytest.fail('Local health must not require systemd'))
+    health.check_health(store.root,verify_login=False)
+    health.check_health(store.root,verify_login=False,dashboard_port=9001)
+    assert probed==[55110,9001]
+
+
 def test_systemd_health_checks_the_installed_dashboard_service(store, monkeypatch):
     from hireme import health
     health_ready(store, monkeypatch)

@@ -18,10 +18,28 @@ def test_unchanged_discovery_hold_does_not_repeat_events_or_retry_count(store):
     assert dict(store.db.execute('SELECT * FROM job_holds').fetchone())==before
     assert [tuple(row) for row in store.db.execute("SELECT * FROM events WHERE kind IN ('blocked','job_held')")]==events
     source_result(store,'lv:acme',[{**job,'title':'Staff Product Designer'}])
-    # The posting changed, so its hold is re-recorded; the job's unchanged
-    # blocked status is not logged again.
-    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='job_held'").fetchone()[0]==2
+    # The posting changed but is held for the same reason: the hold keeps the
+    # new fingerprint for release checks without logging the hold or block again.
+    assert store.db.execute('SELECT dependency FROM job_holds').fetchone()[0]!=before['dependency']
+    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='job_held'").fetchone()[0]==1
     assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='blocked'").fetchone()[0]==1
+
+
+def test_one_posting_from_several_feeds_is_held_once_per_reason(store):
+    from hireme.job_holds import hold
+    job=posting('https://jobs.lever.co/acme/senior','Acme','Senior Engineering Manager',
+                'United States','lv:acme','Manage engineers; ten years experience required.')
+    source_result(store,'lv:acme',[job])
+    held=store.db.execute("SELECT COUNT(*) FROM events WHERE kind='job_held'").fetchone()[0]
+    for feed in ('simplify','pittcsc','lv:acme-mirror'):
+        copy={**job,'source':feed}
+        store.upsert_job(copy)
+        hold(store,copy,store.db.execute('SELECT reason FROM job_holds').fetchone()[0],stage='discovery')
+    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='job_held'").fetchone()[0]==held
+    # Release checks still compare against the newest posting fingerprint.
+    from hireme.job_holds import dependency
+    row=store.db.execute('SELECT * FROM job_holds').fetchone()
+    assert row['dependency']==dependency(store,{**job,'source':'lv:acme-mirror'},row['category'],row['reason'])
 
 
 @pytest.mark.parametrize('feature',['gmail_reports','gmail_verification','gmail_feedback'])

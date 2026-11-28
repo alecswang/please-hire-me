@@ -323,3 +323,34 @@ def test_degree_and_resume_skills_are_screened_before_detail_reads(store, job, m
     result=cycle(store,Path.cwd(),discover=False,live=False)
     assert result['attempts']==result['detail_reads']==0
     assert result['reasons']['degree_mismatch']==1
+
+
+@pytest.mark.parametrize('label,options,key', [
+    ('Do you have any outstanding offers or deadlines?*', ['Yes', 'No'], 'outstanding_offers'),
+    ('Do you currently have any offers from other firms or deadlines we should be aware of?*', ['Yes', 'No'], 'outstanding_offers'),
+    ('Do you currently have an offer? If so, what is your deadline to make a decision by?', None, 'outstanding_offers'),
+    ("Are you interested in our Women's Winternship program?*", ['Yes', 'No'], 'women_program_interest'),
+    ('Are you prohibited or limited in your performance of any job duties for a company by any restrictive covenants '
+     'not to compete, confidentiality agreements or any other contractual obligations?*', ['Yes', 'No'], 'employment_restrictions'),
+    ('Are you subject to any agreements with any current or former employers or third parties (such as non-competition, '
+     'non-solicitation, or confidentiality agreements) that might restrict your ability to work for Amplify?', ['Yes', 'No'], 'employment_restrictions'),
+    ('Are you subject to any non-compete or non-solicitation agreements with your current or most recent employer which '
+     'would restrict your ability to perform the job for which you are applying?*', ['Yes', 'No'], 'employment_restrictions'),
+])
+def test_confirmed_offer_program_and_restriction_answers_cover_employer_wordings(store, job, label, options, key):
+    question=field(label,options=options) if options else field(label)
+    with pytest.raises(Blocked):
+        resolve(store,job['host'],question,context=job)
+    store.put_facts({key:'No'})
+    assert resolve(store,job['host'],question,context=job)['value']=='No'
+
+
+def test_ip_assignment_obligations_need_their_own_confirmation(store, job):
+    store.put_facts({'employment_restrictions':'No'})
+    stryker=field('Are you bound by any confidentiality, non-disclosure, non-compete or patent agreements or any other '
+                  'employment agreements or obligations limiting your work or requiring you to obtain approvals from or '
+                  'assign intellectual property to a current or former employer?*',options=['Yes','No'])
+    with pytest.raises(Blocked):
+        resolve(store,job['host'],stryker,context=job)
+    store.put_facts({'ip_assignment_obligations':'No'})
+    assert resolve(store,job['host'],stryker,context=job)['value']=='No'

@@ -86,7 +86,7 @@ def category(reason):
     if reason in ACCOUNT_REASONS|WORKDAY_ACCOUNT_REASONS or reason=='account_agreement_review':return 'account'
     if reason in {'multi_step_requires_adapter','workday_transport_unverified','workday_preparation_requires_draft'}:return 'unsupported'
     if reason in TRANSIENT:return 'transient'
-    if reason in WAIT_REASONS|{'company_uncertain','company_verification_pending','company_submission_rejected'}:return 'limits'
+    if reason in WAIT_REASONS|{'company_uncertain','company_verification_pending','company_submission_rejected','duplicate_role'}:return 'limits'
     return 'review'
 
 
@@ -138,6 +138,10 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
         from .workday_browser_posting import VERSION
         saved=store.db.execute('SELECT payload FROM jobs WHERE id=?',(job['id'],)).fetchone()
         return digest({'workday_posting':VERSION,'posting':json.loads(saved[0]) if saved else job})
+    if reason=='duplicate_role':
+        # Released only if the earlier listing's attempt ends without a submission.
+        return digest({'role_history':sorted((r['id'],r['state']) for r in store.application_history(
+            store.settings(),('submitting','unknown','confirmed','awaiting_verification')))})
     if reason=='company_uncertain':
         return digest({'scope':store.settings()['uncertain_application_scope'],
                        'history':[(r['id'],r['state'],sorted(r['company_keys'])) for r in store.application_history(store.settings(),('submitting','unknown'))]})
@@ -478,10 +482,15 @@ def hold(store, job, reason, detail='', stage='application', at=None):
     previous=store.db.execute('SELECT retry_count,dependency,reason,category FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
     information_fields=[dict(row) for row in store.db.execute('SELECT * FROM questions WHERE job_id=? AND resolved=0 ORDER BY id',(job['id'],))] if kind=='information' else None
     fingerprint=dependency(store,job,kind,reason,information_fields=information_fields)
-    # An unchanged eligibility hold is already recorded. Rewriting it on every
-    # screening pass only grew the ledger (tens of thousands of rows a day).
+    # A posting already held for the same eligibility reason is already recorded.
+    # Discovery sees one posting from several feeds per pass, and each copy can
+    # shift the fingerprint (source, listing hash); logging every copy grew the
+    # ledger by tens of thousands of events a day. Keep the newest fingerprint
+    # for release checks without another event.
     if (kind=='eligibility' and previous and previous['category']==kind
-            and previous['reason']==reason and previous['dependency']==fingerprint):
+            and previous['reason']==reason):
+        if previous['dependency']!=fingerprint:
+            store.db.execute('UPDATE job_holds SET dependency=?,updated=? WHERE job_id=?',(fingerprint,now(),job['id']))
         return
     retries=previous['retry_count']+1 if previous and previous['dependency']==fingerprint else 0
     retry_at=(at or time.time())+(1800 if retries==0 else 7200) if kind=='transient' and retries<2 else None

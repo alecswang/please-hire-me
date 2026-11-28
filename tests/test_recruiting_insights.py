@@ -13,7 +13,7 @@ from tests.test_history_api import history_server,request
 
 def application(store,job,package,index,age=30,state='confirmed',clock=None,source='fixture-source',captured=True):
     clock=clock or datetime.now(timezone.utc).replace(microsecond=0)
-    url=job['url']+'-'+str(index);candidate={**job,'id':digest(url),'url':url,'source':source}
+    url=job['url']+'-'+str(index);candidate={**job,'id':digest(url),'url':url,'source':source,'title':job['title']+' Team '+str(index)+'x'}
     store.upsert_job(candidate)
     proof={**package,'job_id':candidate['id'],'url':url};checksum=digest(proof);aid=digest(['insight-fixture',index])
     stamp=(clock-timedelta(days=age)).isoformat(timespec='seconds')

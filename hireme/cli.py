@@ -48,7 +48,7 @@ def main(argv=None):
     p.add_argument('--json',action='store_true',help='Output JSON (the default)')
     p=sub.add_parser('health',help='Check operational health without application writes or inference')
     p.add_argument('--record',action='store_true');p.add_argument('--json',action='store_true')
-    p.add_argument('--port',type=dashboard_port,default=8766,help='Local dashboard port (default: 8766)')
+    p.add_argument('--port',type=dashboard_port,default=None,help='Local dashboard port (default: the port the dashboard last bound, else 8766)')
     sub.add_parser('remote-ops',help='Restricted SSH operations for the backup monitor')
     p=sub.add_parser('backup-agent',help='Monitor a Pi and retain verified encrypted backups on this Mac')
     p.add_argument('action',choices=['run','install']);p.add_argument('config',type=Path)

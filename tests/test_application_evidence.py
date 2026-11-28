@@ -115,7 +115,7 @@ def test_contract_recorded_at_intent_and_outcome(store,job,package):
 
 def test_posting_scope_releases_unrelated_role_but_not_same_posting(store,job,package):
     aid=unknown(store,job,package)
-    other={**job,'id':digest('different-job'),'url':job['url']+'-other'};store.upsert_job(other)
+    other={**job,'id':digest('different-job'),'url':job['url']+'-other','title':'Data Platform Intern'};store.upsert_job(other)
     with pytest.raises(Blocked,match='company_uncertain'):store._check_budget(other,store.settings())
     store.update_settings({'uncertain_application_scope':'posting'})
     store._check_budget(other,store.settings())
@@ -131,3 +131,29 @@ def test_ats_scope_applies_to_final_submission_and_boundary(store,job,package):
     with pytest.raises(Blocked,match='ats_out_of_scope'):store.begin_submit(aid)
     with pytest.raises(Blocked,match='paused'):boundary.check()
     assert store.application_record(aid)['state']=='prepared'
+
+
+@pytest.mark.parametrize('title,location,duplicate',[
+    (None,'Raleigh, NC',True),                 # the same title listed for another office
+    ('{title} - Austin, TX','Austin, TX',True),
+    ('{title} (Remote)','United States',True),
+    ('{title} - Backend','Raleigh, NC',False),  # a different team is a different role
+])
+def test_one_role_listed_per_office_counts_as_one_application(store,job,package,title,location,duplicate):
+    store.update_settings({'uncertain_application_scope':'posting'})
+    unknown(store,job,package)
+    other={**job,'id':digest('office-listing'),'url':job['url']+'-office','location':location,
+           'title':(title or '{title}').format(title=job['title'])}
+    store.upsert_job(other)
+    if duplicate:
+        with pytest.raises(Blocked,match='duplicate_role'):store._check_budget(other,store.settings())
+    else:store._check_budget(other,store.settings())
+
+
+def test_failed_listing_does_not_block_the_same_role_elsewhere(store,job,package):
+    store.update_settings({'uncertain_application_scope':'posting'})
+    aid=unknown(store,job,package)
+    other={**job,'id':digest('office-listing'),'url':job['url']+'-office','location':'Raleigh, NC'};store.upsert_job(other)
+    with pytest.raises(Blocked,match='duplicate_role'):store._check_budget(other,store.settings())
+    store.db.execute("UPDATE applications SET state='not_submitted' WHERE id=?",(aid,))
+    store._check_budget(other,store.settings())

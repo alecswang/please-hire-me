@@ -39,7 +39,18 @@ def _dashboard_available(port):
     except (OSError,urllib.error.URLError):return False
 
 
-def check_health(root, *, services=True, verify_login=True, clock=None, dashboard_port=8766):
+def recorded_dashboard_port(root, default=8766):
+    """The port the local dashboard last bound, or the default."""
+    path=Path(root)/'config'/'dashboard-port.json'
+    try:
+        if path.is_file() and not path.is_symlink():
+            port=json.loads(path.read_text()).get('port')
+            if type(port) is int and 1<=port<=65535:return port
+    except (OSError,ValueError,AttributeError):pass
+    return default
+
+
+def check_health(root, *, services=True, verify_login=True, clock=None, dashboard_port=None):
     root=Path(root).expanduser().absolute()
     clock=time.time() if clock is None else clock
     result={'checked_at':now(),'ready':False,'failures':[],'warnings':[],
@@ -116,7 +127,7 @@ def check_health(root, *, services=True, verify_login=True, clock=None, dashboar
                 service=subprocess.run(['systemctl','--user','is-active','please-hire-me-dashboard.service'],
                                        capture_output=True,text=True,timeout=5)
                 result['dashboard_active']=service.returncode==0 and service.stdout.strip()=='active'
-            else:result['dashboard_active']=_dashboard_available(dashboard_port)
+            else:result['dashboard_active']=_dashboard_available(dashboard_port or recorded_dashboard_port(root))
             if not result['dashboard_active']:failures.append('dashboard_unavailable')
         ack=root/'operations'/'backup-ack.json'
         backup=json.loads(ack.read_text()) if ack.is_file() and not ack.is_symlink() else {}

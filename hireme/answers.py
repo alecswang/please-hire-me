@@ -103,6 +103,20 @@ def page_requires_manual_work(text):
     return False
 
 
+AI_RESTRICTION_QUOTE=re.compile(r"[^.?!\n]{0,160}(?:"+RESTRICTED_WORK.split('|graded',1)[0]+'|'+APPLICANT_AI_AVOIDANCE+'|'+APPLICANT_AI_MATERIALS
+                               +'|'+APPLICANT_AI_PASSIVE_RESTRICTION+r"|\b(?:must not|should not|may not|cannot|can.t|not to) use (?:ai|artificial intelligence)\b"
+                               +r"|\bwithout (?:using |the use of )?(?:ai|artificial intelligence)\b)[^.?!\n]{0,80}[.?!)]?",re.I)
+
+
+def manual_work_detail(text):
+    """Explain a manual-work stop in the employer's own words (bounded)."""
+    quote=AI_RESTRICTION_QUOTE.search(text or '')
+    if quote:
+        excerpt=' '.join(quote.group().split())[:240]
+        return 'The employer asks applicants to write their answers without AI ("'+excerpt+'"). Write and submit this one yourself.'
+    return 'The employer asks for a test, assessment or proof that only you can provide. Complete it yourself.'
+
+
 def field_key(label):
     # A request to list the technical stack is not a self-assessed proficiency
     # rating merely because its explanatory sentence contains "proficient".
@@ -127,6 +141,24 @@ def field_key(label):
     if re.fullmatch(r'are you subject to (?:any |an? )?(?:restrictive covenants?(?: or non[- ]?compete agreements?)?|non[- ]?compete agreements?)'
                     r'(?: that (?:might|could|would) (?:prevent|prohibit|restrict) you from (?:working for|joining) [\w .’&-]+)?',label):
         return 'employment_restrictions'
+    if (re.fullmatch(r'are you prohibited or limited in (?:the |your )?performance of any job duties for (?:a|any) company by any restrictive covenants'
+                     r' not to compete,? confidentiality agreements,? or any other contractual obligations',label)
+            or re.fullmatch(r'are you subject to any agreements with any current or former employers or third parties \(such as non.competition,?'
+                            r' non.solicitation,? (?:or )?confidentiality agreements\) that (?:might|could|would) restrict your ability to work for [\w .’&-]+',label)
+            or re.fullmatch(r'are you subject to any non.compete or non.solicitation agreements with your current or most recent employer'
+                            r' (?:which|that) would restrict your ability to perform the job for which you are applying',label)):
+        # Patent/IP-assignment obligations are a different question (below).
+        return 'employment_restrictions'
+    if re.fullmatch(r'are you bound by any confidentiality,? non.disclosure,? non.compete,? or patent agreements or any other employment agreements'
+                    r' or obligations limiting your work or requiring you to obtain approvals from or assign intellectual property to a current or former employer',label):
+        return 'ip_assignment_obligations'
+    if (re.fullmatch(r'do you (?:currently )?have any (?:outstanding )?offers(?: from other (?:firms|companies))? or (?:offer )?deadlines(?: (?:that )?we should be aware of)?',label)
+            or re.fullmatch(r'do you have any offer deadlines(?: that)? we should be aware of',label)
+            or re.fullmatch(r'do you currently have an offer\? if so,? what is your deadline to make a decision(?: by)?',label)
+            or re.fullmatch(r'do you have an active offer deadline or another recruiting.process deadline we should be aware of\?'
+                            r' if yes,? please share the deadline date and any relevant context\.?',label)):
+        return 'outstanding_offers'
+    if re.fullmatch(r"are you interested in (?:our |the )?women[’']?s [\w .-]{0,40}program",label):return 'women_program_interest'
     if re.fullmatch(r'(?:do you (?:currently )?(?:hold|possess)|have you got) an? active (?:u\.?s\.? |united states )?top secret security clearance',label):return 'active_top_secret'
     if re.fullmatch(r'(?:ideal start date(?: in office)?|(?:available )?internship start date)',label):return 'internship_start'
     if re.fullmatch(r'(?:ideal end date|(?:available )?internship end date)',label):return 'internship_end'
@@ -996,7 +1028,7 @@ def _fits_writing_limits(value, field, context=None):
 
 
 def _compatible_binding(key, label):
-    if key in {'customer_or_business_development_experience','employment_restrictions'}:
+    if key in {'customer_or_business_development_experience','employment_restrictions','outstanding_offers','women_program_interest','ip_assignment_obligations'}:
         return field_key(label)==key
     if key in {'active_top_secret','internship_start','internship_end','sat_score','sat_superscore','high_school_graduation','over_18'}:
         return field_key(label)==key

@@ -707,6 +707,11 @@ def serve(root,repo,port=8766,token=None,demo=False,open_browser=False,hide_toke
             except Blocked as e:return self.send(409,{'error':str(e)})
             except Exception as e:return self.send(500,{'error':type(e).__name__})
     server=LoopbackHTTPServer(('127.0.0.1',port),Handler)
+    # Health reads the bound port, so a dashboard on a non-default port (such as
+    # a launch agent) is not reported unavailable.
+    # Only an initialized workspace records it: a fresh data folder stays untouched.
+    if not demo and (Path(root)/'config').is_dir() and not (Path(root)/'config').is_symlink():
+        atomic_json(Path(root)/'config'/'dashboard-port.json',{'port':server.server_port})
     url=f'http://127.0.0.1:{port}/#token={token}'
     print(dashboard_startup_message(url,hide_token,root),flush=True)
     if open_browser:

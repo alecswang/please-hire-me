@@ -32,7 +32,7 @@ def test_parallel_attempts_keep_original_rows_and_block_both_same_job_and_compan
     assert len(store.application_history())==2
     store.update_settings({'live_enabled':True})
     with pytest.raises(Blocked,match='duplicate_or_uncertain'):store.begin_submit(aid)
-    other={**job,'id':digest('different req'),'url':job['url']+'-2'}
+    other={**job,'id':digest('different req'),'url':job['url']+'-2','title':job['title']+' Platform Team'}
     store.upsert_job(other)
     with pytest.raises(Blocked,match='company_uncertain'):store._check_budget(other,store.settings())
     with pytest.raises(Blocked):store.begin_submit(old['id'])
@@ -58,7 +58,7 @@ def test_retained_reconciliation_does_not_replace_current_receipt_or_allow_retry
 @pytest.mark.parametrize('state,reason',[('confirmed','company_limit'),('unknown','company_uncertain'),('awaiting_verification','company_verification_pending')])
 def test_retained_attempts_enforce_limits_after_alias_changes(store,job,state,reason):
     old=prior(job,state);retain(store,[old]);store.update_settings({'max_per_company':1,'company_aliases':{'Acme':'Renamed Acme'}})
-    other={**job,'id':digest('another req'),'url':job['url']+'-2','company':'Renamed Acme'};store.upsert_job(other)
+    other={**job,'id':digest('another req'),'url':job['url']+'-2','company':'Renamed Acme','title':job['title']+' Platform Team'};store.upsert_job(other)
     with pytest.raises(Blocked,match=reason):store._check_budget(other,store.settings())
 
 

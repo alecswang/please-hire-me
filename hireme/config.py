@@ -215,7 +215,10 @@ FACTS = {
     "standard_application_acknowledgment": "Accept standard recruiting privacy and application accuracy acknowledgments (Yes / No)",
     "accept_employer_application_terms": "Automatically accept employer application terms on my behalf (Yes / No)",
     "customer_or_business_development_experience": "Have worked directly with customers or in business development (Yes / No)",
-    "employment_restrictions": "Subject to an agreement that restricts accepting employment (Yes / No)",
+    "employment_restrictions": "Subject to a non-compete, confidentiality or other agreement that restricts accepting or performing employment (Yes / No)",
+    "outstanding_offers": "Have outstanding job offers or offer/recruiting deadlines (Yes / No)",
+    "women_program_interest": "Interested in women-only programs such as women's winternships (Yes / No)",
+    "ip_assignment_obligations": "Bound by confidentiality, non-compete, patent or IP-assignment obligations to a current or former employer (Yes / No)",
     "current_employer_without_customer_relationships": "Name of current employer with no customer relationships to prospective employers",
     "employer_relationship_disclosures": "Customer or partner disclosures (current employer | hiring company | Yes or No)",
     "advertised_work_schedule": "Accept advertised onsite schedules for compatible jobs (Yes / No)",
@@ -249,6 +252,7 @@ BOOLEANS |= {'finra_registered','securities_licenses'}
 BOOLEANS |= {'active_top_secret'}
 BOOLEANS |= {'standard_application_acknowledgment','advertised_work_schedule','advertised_internship_dates'}
 BOOLEANS |= {'accept_employer_application_terms','customer_or_business_development_experience','employment_restrictions'}
+BOOLEANS |= {'outstanding_offers','women_program_interest','ip_assignment_obligations'}
 
 
 def validate_fact(key: str, value: str) -> str:

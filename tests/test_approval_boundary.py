@@ -143,7 +143,7 @@ def test_native_resume_grant_is_one_use(store, monkeypatch):
 
 def other_posting(store,job,*,company=None):
     url='https://jobs.ashbyhq.com/synthetic/99999999-9999-4999-8999-999999999999'
-    other={**job,'id':digest(url),'url':url,'company':company or job['company']}
+    other={**job,'id':digest(url),'url':url,'company':company or job['company'],'title':job['title']+' Platform Team'}
     store.upsert_job(other)
     return other
 

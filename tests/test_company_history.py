@@ -8,7 +8,8 @@ from hireme.util import Blocked, digest
 
 
 def next_role(store, job, package, company='Acme Technologies'):
-    other = {**job, 'id': digest('alias-regression-next-role'), 'url': job['url'] + '-next', 'company': company}
+    other = {**job, 'id': digest('alias-regression-next-role'), 'url': job['url'] + '-next', 'company': company,
+             'title': job['title'] + ' Platform Team'}
     store.upsert_job(other)
     return other, {**package, 'job_id': other['id'], 'url': other['url']}
 
@@ -76,7 +77,8 @@ def test_optional_company_limits_reject_invalid_values(key, value):
 
 def test_unlimited_company_policy_allows_multiple_distinct_roles_on_the_same_day(store, job, package):
     for index in range(5):
-        other = {**job, 'id': digest(['unlimited-role', index]), 'url': job['url'] + '-' + str(index)}
+        other = {**job, 'id': digest(['unlimited-role', index]), 'url': job['url'] + '-' + str(index),
+                 'title': job['title'] + ' Team ' + 'ABCDE'[index]}
         store.upsert_job(other)
         draft = {**package, 'job_id': other['id'], 'url': other['url']}
         aid = store.prepare(other, draft)

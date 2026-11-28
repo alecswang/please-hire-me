@@ -66,6 +66,7 @@ REASON_GUIDANCE = {
     'expired_posting': ('Posting is no longer available', 'No action needed. Your desk will keep looking for open roles.'),
     'company_cooldown': ('Company cooldown is active', 'Wait for your configured cooldown to finish. No immediate action is needed.'),
     'company_limit': ('Company application limit reached', 'Your desk respects your lifetime application ceiling for this company.'),
+    'duplicate_role': ('Already applied to this role', 'The same role was already applied to under another location listing, so this one counts as the same application.'),
     'company_same_day': ('Already applied to this company today', 'The company’s daily application limit is active.'),
     'daily_limit': ('Daily application limit reached', 'The worker can continue on the next local calendar day.'),
     'captcha_blocked': ('A CAPTCHA needs you', 'Open the official posting and complete the application manually. Your desk will not bypass a CAPTCHA.'),

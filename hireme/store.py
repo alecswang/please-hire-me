@@ -710,7 +710,8 @@ class Store:
         settings = self.settings() if settings is None else settings
         normalize = company_normalizer(settings['company_aliases'])
         where = '' if states is None else ' WHERE a.state IN (' + ','.join('?' for _ in states) + ')'
-        rows = self.db.execute('''SELECT a.id,a.job_id,a.company_key,a.state,a.created,a.attempted,j.company
+        rows = self.db.execute('''SELECT a.id,a.job_id,a.company_key,a.state,a.created,a.attempted,j.company,j.title,
+            json_extract(j.payload,'$.location') AS location
             FROM application_records a LEFT JOIN jobs j ON j.id=a.job_id''' + where, () if states is None else states)
         history = []
         for row in rows:
@@ -771,12 +772,13 @@ class Store:
         # The same employer receipt can mark several discovery links as applied.
         # Count the first record for that requisition while retaining its company aliases.
         manual={}
-        for row in self.db.execute("""SELECT d.created,j.company,j.url FROM job_decisions d
-                JOIN jobs j ON j.id=d.job_id WHERE d.decision='manually_applied'
+        for row in self.db.execute("""SELECT d.created,j.company,j.url,j.title,json_extract(j.payload,'$.location') AS location
+                FROM job_decisions d JOIN jobs j ON j.id=d.job_id WHERE d.decision='manually_applied'
                 ORDER BY d.created,d.job_id"""):
             record=manual.setdefault(application_history_key(row['url']),{
                 'state':'manually_applied','created':row['created'],
                 'attempted':row['created'],'company_keys':set(),
+                'title':row['title'],'location':row['location'],
             })
             record['company_keys'].add(self.company(row['company'],s))
         all_active.extend(manual.values())
@@ -790,6 +792,12 @@ class Store:
                 and not permits(self,row,job['id'],application_id)
                 for row in self.application_history(s,('not_submitted',))):
             raise Blocked('company_submission_rejected','An earlier submission was rejected as possible spam; complete manually or explicitly review the earlier attempt')
+        # One role listed per office is one application: another location of a
+        # role already applied to (or still unresolved) is not a new attempt.
+        from .util import role_key
+        role=role_key(job.get('title',''),job.get('location',''))
+        if any(r.get('job_id')!=job['id'] and role_key(r.get('title') or '',r.get('location') or '')==role for r in active):
+            raise Blocked('duplicate_role','You already applied to this role at this company under another location listing')
         if s["max_per_company"] and len(active)>=s["max_per_company"]:
             raise Blocked("company_limit")
         local_day=datetime.now(ZoneInfo(s["timezone"])).date()

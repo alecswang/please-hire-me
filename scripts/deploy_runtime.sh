@@ -85,3 +85,17 @@ cat > "$TARGET/.deployment.json" <<JSON
 {"name":"$NAME","source":"$SOURCE_ID","code_fingerprint":"$INSTALLED","previous":"$PREVIOUS","deployed_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 JSON
 echo "Deployed $NAME. Roll back with: ln -sfn '$PREVIOUS' '$LINK' and rerun the rollout + schedule install."
+
+# Each snapshot is a full virtualenv (~330 MB). Keep only the active runtime
+# and the one it replaced, so rollback stays one command and old builds never
+# accumulate. KEEP_RUNTIMES=N keeps the N most recent instead (minimum 2).
+KEEP="${KEEP_RUNTIMES:-2}"; [ "$KEEP" -ge 2 ] 2>/dev/null || KEEP=2
+pruned=0
+while IFS= read -r old; do
+  [ -n "$old" ] || continue
+  resolved="$(cd "$old" && pwd -P)"
+  [ "$resolved" = "$TARGET" ] || [ "$resolved" = "$PREVIOUS" ] && continue
+  if pgrep -f -- "$resolved/bin/python" >/dev/null; then continue; fi
+  rm -rf "$old"; pruned=$((pruned+1))
+done < <(ls -1dt "$BASE"/runtimes/*/ 2>/dev/null | sed 's:/$::' | tail -n +$((KEEP+1)))
+[ "$pruned" -eq 0 ] || echo "Pruned $pruned old runtime snapshot(s); kept $KEEP"

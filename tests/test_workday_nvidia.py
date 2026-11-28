@@ -109,7 +109,7 @@ def test_native_history_cooldown_uses_official_completed_date(store,job):
 def test_unlimited_native_history_allows_new_roles_after_multiple_recent_applications(store,job,package):
     from datetime import datetime,timezone
     aid=store.prepare(job,package);store.begin_submit(aid);store.finish(aid,'confirmed')
-    other={**job,'id':digest('new-role-with-unlimited-company-history'),'url':job['url']+'-new-role'}
+    other={**job,'id':digest('new-role-with-unlimited-company-history'),'url':job['url']+'-new-role','title':'Systems Research Intern'}
     store.upsert_job(other)
     today=datetime.now(timezone.utc).strftime('%B %d, %Y')
     history=[{'total':3,'data':[{'applicationId':'native-prior-'+str(i),'dateApplied':today} for i in range(3)]}]

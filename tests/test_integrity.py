@@ -100,7 +100,7 @@ def test_company_alias_block_and_limits(store,job,package):
     with pytest.raises(Blocked):store.prepare(job,package)
     store.update_settings({'interview_companies':[],'max_per_company':1})
     aid=store.prepare(job,package);store.begin_submit(aid);store.finish(aid,'confirmed')
-    j={**job,'id':digest('req2'),'url':job['url']+'-2'};store.upsert_job(j)
+    j={**job,'id':digest('req2'),'url':job['url']+'-2','title':job['title']+' Platform Team'};store.upsert_job(j)
     p={**package,'job_id':j['id'],'url':j['url']}
     with pytest.raises(Blocked,match='company_limit'):store.prepare(j,p)
 

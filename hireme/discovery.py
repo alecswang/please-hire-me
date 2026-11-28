@@ -346,11 +346,50 @@ def sweep_lists(store,net=None,*,include_internships=True):
         except Exception as e: source_result(store,sid,jobs,error=e)
 
 
+WORKDAY_PORTAL_SOURCE='portals:workday'
+# Workday throttles by client address across every tenant. Sweep its search API
+# every 6 hours while Workday applications are enabled and daily otherwise;
+# after a 429 wait for Retry-After or an exponential backoff (6h..48h).
+WORKDAY_PORTAL_INTERVAL={True:6*3600,False:24*3600}
+WORKDAY_PORTAL_MAX_BACKOFF=48*3600
+
+
+def _workday_portal_due(store,checked):
+    row=store.db.execute('SELECT payload FROM sources WHERE id=?',(WORKDAY_PORTAL_SOURCE,)).fetchone()
+    try:payload=json.loads(row['payload']) if row else {}
+    except (ValueError,TypeError):payload={}
+    if not isinstance(payload,dict):payload={}
+    retry=payload.get('next_check')
+    return (not isinstance(retry,(int,float)) or retry<=checked),payload
+
+
+def _record_workday_portal(store,state,previous,checked):
+    in_scope='workday' in store.settings()['allowed_application_ats']
+    if state['rate_limited']:
+        failures=previous.get('failure_count',0)
+        failures=min(failures+1,100) if type(failures) is int and failures>=0 else 1
+        delay=min(WORKDAY_PORTAL_MAX_BACKOFF,WORKDAY_PORTAL_INTERVAL[True]*2**min(failures-1,3))
+        if state.get('retry_after'):delay=max(delay,min(WORKDAY_PORTAL_MAX_BACKOFF,state['retry_after']))
+        payload={'failure_kind':'rate_limited','http_status':429,'failure_count':failures,
+                 'last_success':previous.get('last_success'),'requests':state['requests'],'next_check':checked+delay}
+        status,error='error','Rate limited (HTTP 429)'
+    else:
+        payload={'failure_count':0,'last_success':now(),'requests':state['requests'],
+                 'next_check':checked+WORKDAY_PORTAL_INTERVAL[in_scope]}
+        status,error='ok',''
+    store.db.execute("INSERT INTO sources VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,checked=excluded.checked,error=excluded.error,payload=excluded.payload",
+                     (WORKDAY_PORTAL_SOURCE,status,now(),error,json.dumps(payload)))
+
+
 def sweep_portals(store,net=None):
     from .portals import collect
     net=net or Network(time.monotonic()+600,checkpoint=store.checkpoint)
     store.checkpoint()
-    rows,errors=collect(net)
+    checked=time.time()
+    workday_due,workday_previous=_workday_portal_due(store,checked)
+    workday_state={}
+    rows,errors=collect(net,workday=workday_due,workday_state=workday_state)
+    if workday_state.get('checked'):_record_workday_portal(store,workday_state,workday_previous,checked)
     store.checkpoint()
     jobs=[]
     for r in rows:

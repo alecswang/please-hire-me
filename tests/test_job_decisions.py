@@ -26,7 +26,7 @@ def test_greenhouse_internal_id_blocks_duplicate_attempt_across_boards(store, jo
     def posting(board, post_id, internal_id):
         url = f'https://job-boards.greenhouse.io/{board}/jobs/{post_id}'
         item = {**job, 'id': digest(url), 'url': url, 'host': 'job-boards.greenhouse.io',
-                '_greenhouse_internal_job_id': internal_id}
+                '_greenhouse_internal_job_id': internal_id, 'title': job['title'] + ' Requisition ' + str(internal_id)}
         store.upsert_job(item)
         return item
 
@@ -48,7 +48,7 @@ def test_greenhouse_internal_id_blocks_duplicate_attempt_across_boards(store, jo
 def test_manual_application_counts_company_limits_and_undo_releases_it(store,job):
     store.update_settings({'max_per_company':1})
     store.decide_job(job['id'],'manually_applied')
-    another={**job,'id':digest('another'),'url':job['url']+'-another'}
+    another={**job,'id':digest('another'),'url':job['url']+'-another','title':job['title']+' Platform Team'}
     store.upsert_job(another)
     with pytest.raises(Blocked,match='company_limit'):store._check_budget(another,store.settings())
     store.decide_job(job['id'],'undo')
@@ -65,7 +65,7 @@ def test_manual_application_link_aliases_use_one_budget_slot(store,job,limit):
     third=base+'27bf496f-eaf9-4f7d-a8ca-a802eb1cb949'
 
     def posting(url):
-        row={**job,'id':digest(url),'url':url,'host':'jobs.ashbyhq.com'}
+        row={**job,'id':digest(url),'url':url,'host':'jobs.ashbyhq.com','title':job['title']+' Requisition '+url[-6:]}
         store.upsert_job(row)
         return row
 
@@ -83,7 +83,7 @@ def test_manual_application_link_aliases_use_one_budget_slot(store,job,limit):
 
 def test_skip_does_not_block_other_jobs_at_same_company(store,job):
     store.decide_job(job['id'],'skipped')
-    another={**job,'id':digest('another'),'url':job['url']+'-another'}
+    another={**job,'id':digest('another'),'url':job['url']+'-another','title':job['title']+' Platform Team'}
     store._check_budget(another,store.settings())
 
 

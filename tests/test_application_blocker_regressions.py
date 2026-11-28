@@ -312,3 +312,13 @@ def test_prior_company_application_uses_recorded_outcomes(store, job, package, m
     assert _prior_company_application(store,_prior_question('Akuna'),context) is None
     store.db.execute("UPDATE applications SET state='confirmed' WHERE id=?",(aid,))
     assert _prior_company_application(store,_prior_question('Akuna'),context)['value']=='Yes'
+
+
+def test_manual_work_stop_quotes_the_employer_ai_restriction():
+    from hireme.answers import manual_work_detail, page_requires_manual_work
+    text="Why does this role interest you (please don't use AI)?\nResume"
+    assert page_requires_manual_work(text)
+    detail=manual_work_detail(text)
+    assert "please don't use AI" in detail and 'yourself' in detail
+    assert 'without AI' in manual_work_detail('In a few sentences without using AI, why Prophet?')
+    assert manual_work_detail('Complete this coding challenge.').startswith('The employer asks for a test')

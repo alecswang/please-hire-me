@@ -241,3 +241,41 @@ def restore_imported_blob(path: Path, data: bytes) -> bool:
         finally: os.close(directory_fd)
     finally: Path(temporary).unlink(missing_ok=True)
     return True
+
+
+_LOCATION_WORDS = re.compile(r'^(?:remote|hybrid|on.?site|in.?office|(?:us|usa|u\.s\.a?\.?|united states|canada|uk|united kingdom|emea|apac|latam)'
+                             r'|(?:remote|hybrid)\b.*|.*,\s*[a-z]{2}(?:,\s*(?:us|usa|united states))?|.*\b(?:remote|hybrid)$)$')
+_US_STATES = {'al','ak','az','ar','ca','co','ct','de','dc','fl','ga','hi','id','il','in','ia','ks','ky','la','me','md','ma','mi','mn','ms',
+              'mo','mt','ne','nv','nh','nj','nm','ny','nc','nd','oh','ok','or','pa','ri','sc','sd','tn','tx','ut','vt','va','wa','wv','wi','wy'}
+
+
+def role_key(title, location=''):
+    """One role regardless of which office or location listing it was posted under.
+
+    Removes title segments that only name a place (", Austin, TX", "(Remote)",
+    "- New York", a segment that appears in the posting's own location), so the
+    same internship listed per office counts as one application.
+    """
+    norm = lambda text: ' '.join(re.sub(r'[^\w,.& +#/()\[\]–—|-]+', ' ', str(text or '').casefold()).split())
+    title, place = norm(title), norm(location)
+    places = {p.strip() for p in re.split(r'[;|/]|\bor\b', place) if p.strip()}
+    places |= {p.split(',')[0].strip() for p in places}
+    def is_location(segment):
+        segment = segment.strip(' ,.-')
+        if not segment or re.fullmatch(r'\d{1,2}', segment): return True  # per-office listing index
+        if re.search(r'\b(?:intern(?:ship)?|engineer(?:ing)?|developer|software|analyst|scientist|research|associate|co.?op|apprentice)\b', segment): return False
+        if segment in places or any(segment and segment in p for p in places if len(segment) >= 4): return True
+        if segment in _US_STATES: return False  # a two-letter segment alone is ambiguous
+        if _LOCATION_WORDS.fullmatch(segment):
+            tail = segment.rsplit(',', 1)[-1].strip()
+            return ',' not in segment or tail in _US_STATES or tail in {'us', 'usa', 'united states'}
+        return False
+    parts = [p for p in re.split(r'\s+[-–—|]\s+|[()\[\]]', title) if p.strip()]
+    kept = [p.strip() for p in parts if not is_location(p)]
+    # "Software Engineer Intern, Austin, TX": strip a trailing ", city, ST".
+    if kept:
+        last = re.sub(r'(?:,\s*[^,]+)?,\s*(?:' + '|'.join(sorted(_US_STATES)) + r')$', '', kept[-1]).strip(' ,')
+        head, _, tail = last.rpartition(',')
+        if head and is_location(tail): last = head.strip(' ,')
+        kept[-1] = last
+    return ' '.join(' '.join(kept).replace(',', ' ').split()) or title

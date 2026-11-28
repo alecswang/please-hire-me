@@ -1298,13 +1298,13 @@ class AdaptiveBrowser(Browser):
                     save_route(self.store,self.job,employer)
                     return 'routed'
             from .policy import eligible
-            from .answers import page_requires_manual_work
+            from .answers import page_requires_manual_work,manual_work_detail
             if not posting_text:
                 normalize=lambda text:' '.join(text.casefold().split())
                 title=normalize(job['title'])
                 if not any(title==normalize(heading) or normalize(heading).startswith(title+' at ') for heading in initial['headings']):
                     raise Blocked('posting_changed_review','The browser could not verify this saved role in the current employer page')
-            if page_requires_manual_work(posting_text or initial['text']):raise Blocked('human_work_sample')
+            if page_requires_manual_work(posting_text or initial['text']):raise Blocked('human_work_sample',manual_work_detail(posting_text or initial['text']))
             current_posting=posting_text or initial['text']
             eligible({**self.job,'description':current_posting},self.store.settings(),self.store.facts())
             self.job['description']=current_posting

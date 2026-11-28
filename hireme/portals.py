@@ -26,7 +26,15 @@ def parse_ts(s):
         return d if d.tzinfo else d.replace(tzinfo=UTC)
     except Exception: return None
 
-def collect(net):
+def collect(net, *, workday=True, workday_state=None, pause=None):
+    """Read public portals. ``workday`` gates the Workday tenant sweep; Workday
+    rate-limits by client address across tenants, so the sweep is paced, never
+    retries a 429 and stops at the first one. ``workday_state`` receives
+    ``checked``/``rate_limited``/``retry_after``/``requests`` for scheduling."""
+    import time as _time
+    pause = pause or _time.sleep
+    state = workday_state if workday_state is not None else {}
+    state.update(checked=False, rate_limited=False, retry_after=None, requests=0)
     CUT=datetime.datetime(1970,1,1,tzinfo=UTC)
     START=datetime.datetime.now(UTC)
     rows=[]; ids=set(); errors=[]
@@ -72,11 +80,27 @@ def collect(net):
         elif m.group(1).lower() == 'yesterday': days = 1
         else: days = int(m.group(2))
         return START - datetime.timedelta(days=days)
-    for label, tenant, wd, site, host in WORKDAY:
+    def workday_get(url, data):
+        from urllib.error import HTTPError
+        if state['requests']: pause(1.0)
+        state['requests'] += 1
+        try: return net.json(url, data, retry=False)
+        except HTTPError as e:
+            if e.code == 429:
+                state['rate_limited'] = True
+                try: state['retry_after'] = max(0, int((e.headers or {}).get('Retry-After', '')))
+                except (TypeError, ValueError): state['retry_after'] = None
+            errors.append(f'HTTPError {e.code}: ' + url.split('?')[0]); return None
+        except Exception as e:
+            errors.append(type(e).__name__ + ': ' + url.split('?')[0]); return None
+    for label, tenant, wd, site, host in (WORKDAY if workday else ()):
+        state['checked'] = True
+        if state['rate_limited']: break
         seen = set()
         for q in WORKDAY_QUERIES:
+            if state['rate_limited']: break
             for offset in (0, 20, 40):
-                d = get(f'https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs', {'appliedFacets': {}, 'limit': 20, 'offset': offset, 'searchText': q})
+                d = workday_get(f'https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs', {'appliedFacets': {}, 'limit': 20, 'offset': offset, 'searchText': q})
                 if not d or not d.get('jobPostings'): break
                 for j in d['jobPostings']:
                     posted = wd_date(j.get('postedOn'))
@@ -88,7 +112,7 @@ def collect(net):
                     # 'N Locations' hides the list; the primary location leads the path (/job/US-CA-... vs /job/China-...).
                     if NEWGRAD.search(t) and not BAD.search(t) and SOFT.search(t) and (US.search(loc) or ('Locations' in loc and path.startswith('/job/US'))):
                         rows.append([label, host, posted.isoformat()[:10], t, loc, f'https://{tenant}.{wd}.myworkdayjobs.com/en-US/{site}{path}'])
-                pass  # bounded calls, no repeated sleeps
+                if len(d['jobPostings']) < 20: break  # last page
 
     # ---- Google Careers (listings embedded in the HTML; no date, so seen-ids) ----
     import html as _html
