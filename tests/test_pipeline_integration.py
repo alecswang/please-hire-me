@@ -20,6 +20,8 @@ import uuid
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("fast_form_pacing")
+
 from hireme.browser import ASHBY_UPLOAD_HOST, Browser
 from hireme.gmail import GmailClient
 from hireme.store import Store

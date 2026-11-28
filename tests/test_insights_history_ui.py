@@ -62,7 +62,7 @@ def test_insight_drilldown_and_reviewed_history_import(store,job,package,cohort,
         expect(form.get_by_label('Organization',exact=True)).to_have_value('Previous Employer')
         expect(form.get_by_role('combobox',name='Current status',exact=True)).to_have_value('')
         form.get_by_label('Responsibilities and accomplishments').fill('Built Python services for scheduling.\nTested distributed systems.')
-        page.evaluate('refresh()')
+        page.evaluate('refresh()',isolated_context=False)
         expect(form.get_by_label('Responsibilities and accomplishments')).to_have_value('Built Python services for scheduling.\nTested distributed systems.')
         assert not store.history_entries()
         form.get_by_label('I reviewed this excerpt',exact=False).check()
@@ -113,7 +113,7 @@ def test_project_import_retains_drafts_and_requires_review_after_changing_kind(s
         expect(form.get_by_label('Project link (https)',exact=True)).to_have_value('https://github.com/example/solver')
         assert form.locator('[name=location]').count()==0
         form.get_by_label('What you built',exact=True).fill('Built a constraint solver in Python.\nPublished reproducible examples.')
-        page.evaluate('refresh()')
+        page.evaluate('refresh()',isolated_context=False)
         expect(form.get_by_label('What you built',exact=True)).to_have_value('Built a constraint solver in Python.\nPublished reproducible examples.')
         assert not store.history_entries()
         form.get_by_label('I reviewed this excerpt',exact=False).check()

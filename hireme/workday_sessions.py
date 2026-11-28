@@ -14,6 +14,7 @@ import time
 from dataclasses import replace
 from urllib.parse import urlsplit
 
+from .browser_observation import wait_for_page_global
 from .util import Blocked, atomic_json, digest
 from .workday_profiles import (NVIDIA, NVIDIA_SITE, PROFILE_READ, bind_session,
                                native_profile_read, owner_hash, profile_binding)
@@ -92,7 +93,7 @@ def read_profile(page):
             or parsed.username or parsed.password):
         raise Blocked('workday_session_unverified', 'Open the dedicated NVIDIA careers browser')
     try:
-        page.wait_for_function("""() => window.workday?.tenant === 'nvidia'
+        wait_for_page_global(page,"""() => window.workday?.tenant === 'nvidia'
             && window.workday?.siteId === 'NVIDIAExternalCareerSite' && !!window.workday?.token""", timeout=15000)
         with page.expect_response(lambda response: response.url == PROFILE_READ
                                   and response.request.method == 'GET', timeout=20000) as pending:
@@ -105,7 +106,7 @@ def read_profile(page):
                             'X-CALYPSO-CSRF-TOKEN':window.workday.token}, signal:controller.signal});
                     await response.text();
                 } finally {clearTimeout(timer)}
-            }""", PROFILE_READ)
+            }""", PROFILE_READ,isolated_context=False)
         return pending.value
     except Exception:
         raise Blocked('workday_session_unverified', 'The employer sign-in could not be verified') from None

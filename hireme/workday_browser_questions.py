@@ -48,7 +48,7 @@ def read_numbers(agent, questionnaire_id):
             const text=await response.text();
             return text.length<=2000000?JSON.parse(text):null;
           }finally{clearTimeout(timer);}
-        }''',url)
+        }''',url,isolated_context=False)
     except Blocked:
         raise
     except Exception:

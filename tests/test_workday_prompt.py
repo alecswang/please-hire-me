@@ -171,14 +171,14 @@ def test_expansion_waits_for_native_child_choices_without_clicking_the_group_aga
         browser.page.locator('#source').click()
         field=observe(browser.page)['fields'][0]
         browser.page.get_by_role('option',name='Website not checked',exact=True).evaluate('''node=>{
-          node.onclick=()=>{window.groupClicks=(window.groupClicks||0)+1;menu.replaceChildren();
+          node.onclick=()=>{document.documentElement.dataset.groupClicks=Number(document.documentElement.dataset.groupClicks||0)+1;menu.replaceChildren();
             setTimeout(()=>menu.replaceChildren(option('Company Website',false)),700);};
-        }''')
+        }''',isolated_context=False)
         browser._check=lambda:None
         browser.option_cache={};browser.memory=[]
         browser._perform({'kind':'expand','field':field,'value':'Website','label':'Inspect Website'},
             observe(browser.page),[],[])
-        assert browser.page.evaluate('window.groupClicks')==1
+        assert browser.page.evaluate('Number(document.documentElement.dataset.groupClicks)')==1
         assert observe(browser.page)['fields'][0]['options']==['Company Website']
 
 
@@ -408,7 +408,7 @@ def test_workday_prompt_search_executes_enter_without_saving_an_answer(store,job
       <label for=school>School*</label><div data-automation-id=multiSelectContainer>
       <input id=school data-uxi-widget-type=selectinput data-uxi-multiselect-id=school-widget enterkeyhint=search>
       </div></div><div id=menu></div><script>
-      school.onkeydown=e=>{if(e.key==='Enter'){window.searchExecuted=true;if(window.clearSearch)school.value='';if(!window.returnChoices)return;menu.innerHTML=
+      school.onkeydown=e=>{if(e.key==='Enter'){document.documentElement.dataset.searchExecuted=true;if(document.documentElement.dataset.clearSearch==='true')school.value='';if(document.documentElement.dataset.returnChoices!=='true')return;menu.innerHTML=
       '<div role=option><div data-uxi-multiselect-id=school-widget><p data-automation-id=promptOption>Testville University</p></div></div>';}};
       </script>'''
     with AdaptiveBrowser(store,test_url=job['url']) as browser:
@@ -423,11 +423,11 @@ def test_workday_prompt_search_executes_enter_without_saving_an_answer(store,job
         view=observe(browser.page);field=view['fields'][0]
         choice=browser._lookup_choice(field,[])
         assert field['search_on_enter'] and choice['answer']['value']=='Testville University'
-        browser.page.evaluate('flags=>{window.clearSearch=flags[0];window.returnChoices=flags[1]}',[clears_query,returns_choices])
+        browser.page.evaluate('flags=>{document.documentElement.dataset.clearSearch=flags[0];document.documentElement.dataset.returnChoices=flags[1]}',[clears_query,returns_choices])
         if returns_choices:browser._perform(choice,view,[],[])
         else:
             with pytest.raises(Blocked,match='browser_no_progress'):browser._perform(choice,view,[],[])
-        assert browser.page.evaluate('!!window.searchExecuted')
+        assert browser.page.evaluate('!!document.documentElement.dataset.searchExecuted')
         assert observe(browser.page)['fields'][0]['options']==(['Testville University'] if returns_choices else [])
         assert not store.db.execute('SELECT 1 FROM draft_operations').fetchone()
 
@@ -487,14 +487,14 @@ def test_group_expansion_clicks_its_visible_native_chevron_once(store):
           arrow.classList.add('wd-icon-chevron-right-small');
           arrow.setAttribute('width','24');arrow.setAttribute('height','24');
           arrow.style.background='black';
-          arrow.addEventListener('click',()=>{window.groupClicks=(window.groupClicks||0)+1;
+          arrow.addEventListener('click',()=>{document.documentElement.dataset.groupClicks=Number(document.documentElement.dataset.groupClicks||0)+1;
             menu.replaceChildren(option('Company Website',false));});
           node.querySelector('[data-uxi-multiselect-id]').append(arrow);
-        }''')
+        }''',isolated_context=False)
         browser._check=lambda:None;browser.option_cache={};browser.memory=[]
         browser._perform({'kind':'expand','field':field,'value':'Website','label':'Inspect Website'},
             observe(browser.page),[],[])
-        assert browser.page.evaluate('window.groupClicks')==1
+        assert browser.page.evaluate('Number(document.documentElement.dataset.groupClicks)')==1
         assert observe(browser.page)['fields'][0]['options']==['Company Website']
 
 
@@ -505,16 +505,16 @@ def test_group_focus_settles_before_one_click_and_hover_opening_is_not_clicked_a
         browser.page.locator('#source').click()
         field=observe(browser.page)['fields'][0]
         browser.page.get_by_role('option',name='Website not checked',exact=True).evaluate('''(node,hoverOpens)=>{
-          window.groupClicks=0;window.armed=false;
+          document.documentElement.dataset.groupClicks=0;window.armed=false;
           node.onmouseenter=()=>setTimeout(()=>{window.armed=true;
             if(hoverOpens)menu.replaceChildren(option('Company Website',false));},200);
-          node.onclick=()=>{window.groupClicks++;
+          node.onclick=()=>{document.documentElement.dataset.groupClicks++;
             if(window.armed)menu.replaceChildren(option('Company Website',false));};
-        }''',hover_opens)
+        }''',hover_opens,isolated_context=False)
         browser._check=lambda:None;browser.option_cache={};browser.memory=[]
         browser._perform({'kind':'expand','field':field,'value':'Website','label':'Inspect Website'},
             observe(browser.page),[],[])
-        assert browser.page.evaluate('window.groupClicks')==(0 if hover_opens else 1)
+        assert browser.page.evaluate('Number(document.documentElement.dataset.groupClicks)')==(0 if hover_opens else 1)
         assert observe(browser.page)['fields'][0]['options']==['Company Website']
 
 
@@ -542,7 +542,7 @@ def test_closed_source_menu_retains_observed_leaf_choices_for_review(store,job):
     with AdaptiveBrowser(store,test_url='http://127.0.0.1') as browser:
         browser.page.set_content(PROMPT)
         browser.page.locator('#source').click()
-        browser.page.evaluate("menu.replaceChildren(option('Glassdoor',false),option('LinkedIn',false))")
+        browser.page.evaluate("menu.replaceChildren(option('Glassdoor',false),option('LinkedIn',false))",isolated_context=False)
         field=observe(browser.page)['fields'][0]
         browser.job={**job,'answer_scope':job['host'],'source':'simplify:internships'}
         browser.provider=None;browser._check=lambda:None
@@ -550,7 +550,7 @@ def test_closed_source_menu_retains_observed_leaf_choices_for_review(store,job):
         browser.search_queries={field['ui_id']:{'Simplify','Other'}}
         browser.option_cache={}
         browser._choices(observe(browser.page))
-        browser.page.evaluate("menu.replaceChildren()")
+        browser.page.evaluate("menu.replaceChildren()",isolated_context=False)
         choices,answers,_,pending=browser._choices(observe(browser.page))
         observed=[(f,reason) for f,reason in pending if f['ui_id']==field['ui_id']]
         assert len(observed)==1 and observed[0][1]=='discovery_source_choice_review'

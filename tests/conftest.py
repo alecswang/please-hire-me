@@ -78,3 +78,9 @@ def no_unmocked_model_processes(monkeypatch):
         check(args);return real_popen(args,*a,**kw)
     monkeypatch.setattr(subprocess,'run',run)
     monkeypatch.setattr(subprocess,'Popen',popen)
+
+
+@pytest.fixture
+def fast_form_pacing(monkeypatch):
+    """Keep native key events while omitting operator delays in transport tests."""
+    monkeypatch.setattr('hireme.form_interaction.randint', lambda minimum, maximum: 0)

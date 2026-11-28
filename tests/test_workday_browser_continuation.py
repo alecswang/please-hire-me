@@ -33,7 +33,7 @@ def saved(store,job,package,monkeypatch):
     response={'status':200,'body':{'application':{'applicationId':REMOTE,'jobPostingAnchorId':'Software-Intern_R_123',
         'jobRequisitionId':'R_123','postingTitle':job['title'],'draft':True,'active':True,'status':None,'applicationType':'EXTERNAL'}}}
     reads=[]
-    def evaluate(script,url):reads.append(url);return copy.deepcopy(response)
+    def evaluate(script,url,*,isolated_context):reads.append(url);return copy.deepcopy(response)
     agent=SimpleNamespace(store=store,job=job,binding=BINDING,page=SimpleNamespace(evaluate=evaluate),owner_verified=False)
     monkeypatch.setattr('hireme.browser_identity.verify_workday_account',lambda agent:True)
     return agent,job,info,response,reads,operation

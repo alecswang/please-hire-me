@@ -39,7 +39,7 @@ def test_workday_candidate_home_in_process_is_a_received_record():
 
 def agent_and_operation(store,monkeypatch):
     calls=[];owner_checks=[]
-    def evaluate(script,url):
+    def evaluate(script,url,*,isolated_context):
         assert "method:'GET'" in script and "cache:'no-store'" in script and "redirect:'error'" in script
         calls.append(url);return {'status':200,'body':record()}
     page=SimpleNamespace(locator=lambda selector:SimpleNamespace(inner_text=lambda:'Your application has been submitted.'),evaluate=evaluate)
@@ -64,8 +64,8 @@ def test_readback_rechecks_delayed_portal_state_without_replaying_finalizer(stor
     actual=agent.page.evaluate
     clock=[100]
     monkeypatch.setattr('hireme.workday_browser_receipt.time.monotonic',lambda:clock[0])
-    def delayed(script,url):
-        result=actual(script,url)
+    def delayed(script,url,*,isolated_context):
+        result=actual(script,url,isolated_context=isolated_context)
         if len(calls)==1:
             result['body']['application']['draft']=True
         return result
@@ -97,7 +97,7 @@ def test_readback_cannot_promote_unacknowledged_or_unrelated_outcomes(store,monk
         operation.requests['two']=copy.deepcopy(operation.requests['one']);operation.responses['two']={'ok':True}
     elif condition=='draft_record':
         data=record();data['application']['draft']=True
-        agent.page.evaluate=lambda *args:{'status':200,'body':data}
-    elif condition=='failed_read':agent.page.evaluate=lambda *args:{'status':401,'body':{}}
+        agent.page.evaluate=lambda *args,**kwargs:{'status':200,'body':data}
+    elif condition=='failed_read':agent.page.evaluate=lambda *args,**kwargs:{'status':401,'body':{}}
     assert not verify_submission(agent,operation)
     assert not store.db.execute("SELECT 1 FROM events WHERE kind='browser_submission_readback_verified'").fetchone()

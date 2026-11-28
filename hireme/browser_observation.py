@@ -263,3 +263,14 @@ def observe(page):
         'fields':[(f['ui_id'],f['options'],f.get('option_values'),f.get('option_groups')) for f in observation['fields']],
         'actions':[a['ui_id'] for a in observation['actions']]})
     return observation
+
+
+def wait_for_page_global(page, expression, *, timeout=30000, arg=None):
+    """Poll in the page's own world while its application bootstraps."""
+    from patchright.sync_api import TimeoutError
+    deadline = time.monotonic() + timeout / 1000
+    while not page.evaluate(expression, arg, isolated_context=False):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Timed out waiting for the application to initialize')
+        page.wait_for_timeout(min(100, remaining * 1000))

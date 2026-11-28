@@ -71,7 +71,7 @@ def test_native_numeric_question_rejects_previously_approved_text(store,job):
     response={'id':'233','questions':[{'id':'q7','type':{'id':number_type},
                                       'body':'<p>What is your desired annual salary?</p>'}]}
     read=[]
-    def evaluate(script,url):
+    def evaluate(script,url,*,isolated_context):
         read.append(url)
         return response
     browser=SimpleNamespace(job=job,owner_verified=True,workday_number_questions={},

@@ -22,7 +22,7 @@ def test_history_editor_repeat_entries_refresh_reconfirm_withdraw_and_literal_so
         form.locator('[name=expected_end]').fill('2028-05')
         form.locator('[name=current]').select_option('true')
         form.locator('[name=source]').fill('I checked my enrollment record <script>alert(1)</script>')
-        page.evaluate('refresh()')
+        page.evaluate('refresh()',isolated_context=False)
         expect(form.locator('[name=institution]')).to_have_value(institution)
         form.locator('[name=confirmed]').check()
         with page.expect_response('**/api/history') as response:form.get_by_role('button',name='Save confirmed entry',exact=True).click()
@@ -30,7 +30,7 @@ def test_history_editor_repeat_entries_refresh_reconfirm_withdraw_and_literal_so
         expect(form).to_be_hidden()
         expect(page.locator('#history-list')).to_contain_text(institution)
         assert page.locator('#history-list img, #history-list script').count()==0
-        assert page.evaluate('window.historyXss') is None
+        assert page.evaluate('window.historyXss',isolated_context=False) is None
         school=store.history_entries()[0]
         assert school['values']=={'institution':institution,'degree':'BS','expected_end':'2028-05','current':True}
         assert 'start' not in school['values']
@@ -52,7 +52,7 @@ def test_history_editor_repeat_entries_refresh_reconfirm_withdraw_and_literal_so
         form.locator('[name=confirmed]').check()
         form.locator('[name=degree]').fill('Bachelor of Science')
         expect(form.locator('[name=confirmed]')).not_to_be_checked()
-        form.locator('[name=degree]').blur();page.evaluate('refresh()')
+        form.locator('[name=degree]').blur();page.evaluate('refresh()',isolated_context=False)
         expect(form.locator('[name=degree]')).to_have_value('Bachelor of Science')
         # Switching entries cannot silently discard the current draft.
         page.locator('#history-add-employment').click()
@@ -76,7 +76,7 @@ def test_history_editor_repeat_entries_refresh_reconfirm_withdraw_and_literal_so
         assert len(store.history_entries())==2
         page.locator('#history-add-education').click()
         form.locator('[name=institution]').fill('Unsaved new school')
-        page.evaluate('refresh()')
+        page.evaluate('refresh()',isolated_context=False)
         expect(form.locator('[name=institution]')).to_have_value('Unsaved new school')
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         page.locator('#history-panel').screenshot(path=f'/tmp/hireme-history-{width}.png')

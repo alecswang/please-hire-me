@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from .browser_observation import wait_for_page_global
 from .util import Blocked
 
 
@@ -34,7 +35,7 @@ def workday_profile_response(page,job):
     site=site_for_url(job['url'])
     if urlsplit(page.url).hostname!=site.host:raise Blocked('browser_identity_unverified')
     url=f'https://{site.host}/wday/calypso/cxs/candidatehome/{site.tenant}/{site.site}/userprofile'
-    page.wait_for_function('''site=>window.workday?.tenant===site.tenant&&window.workday?.siteId===site.site&&!!window.workday?.token''',
+    wait_for_page_global(page,'''site=>window.workday?.tenant===site.tenant&&window.workday?.siteId===site.site&&!!window.workday?.token''',
         arg={'tenant':site.tenant,'site':site.site},timeout=5000)
     with page.expect_response(lambda response:response.url==url and response.request.method=='GET',timeout=15000) as pending:
         page.evaluate('''async url=>{
@@ -42,7 +43,7 @@ def workday_profile_response(page,job):
           try{const response=await fetch(url,{method:'GET',credentials:'same-origin',redirect:'error',
             headers:{accept:'application/json','Accept-Language':document.documentElement.lang,'X-CALYPSO-CSRF-TOKEN':window.workday.token},signal:controller.signal});
             await response.text();}finally{clearTimeout(timer);}
-        }''',url)
+        }''',url,isolated_context=False)
     return pending.value
 
 
@@ -76,7 +77,7 @@ def initial_workday_account(agent):
     from .workday_site import site_for_url
     site=site_for_url(agent.job['url'])
     context=agent.page.evaluate('''()=>({tenant:window.workday?.tenant,site:window.workday?.siteId,
-        token:!!window.workday?.token,user:!!window.workday?.user?.name})''')
+        token:!!window.workday?.token,user:!!window.workday?.user?.name})''',isolated_context=False)
     if (context.get('tenant')==site.tenant and context.get('site')==site.site
             and context.get('token') is False and context.get('user') is False):return False
     try:return verify_workday_account(agent)
@@ -110,6 +111,6 @@ def verify_observed_account(agent):
       const text=document.body?.innerText||'';
       const match=text.match(/(?:signed in as|logged in as|account email)\\s*:?\\s*([^\\s@]+@[^\\s@]+\\.[^\\s@.,;]+)/i);
       return match?{email:match[1]}:null;
-    }''')
+    }''',isolated_context=False)
     value=account_email(data)
     return verify_email(agent.store,value) if value else False

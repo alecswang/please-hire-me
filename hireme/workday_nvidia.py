@@ -15,6 +15,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
+from .browser_observation import wait_for_page_global
 from .util import Blocked, digest, safe_document
 from .workday_native import (NativeOperation, SESSION_HEADER, SOURCE_SIGNATURE, checked_object, contains_saved,
     encoded, identifier, native_url, questionnaire_payload, QUESTION_TYPES)
@@ -92,7 +93,7 @@ class NativeBrowserTransport:
                         await response.text();
                     } finally {clearTimeout(timer)}
                 }""",{'url':operation.url,'method':operation.method,'headers':operation.headers,
-                       'body':operation.body.decode('utf-8'),'timeout':NATIVE_TIMEOUT_MS})
+                       'body':operation.body.decode('utf-8'),'timeout':NATIVE_TIMEOUT_MS},isolated_context=False)
             response=pending.value
             if operation.purpose=='draft_create':self._record_creation_response(response)
             return response
@@ -157,7 +158,7 @@ class NativeBrowserTransport:
                             headers:{'X-CALYPSO-CSRF-TOKEN':window.workday.token}});
                         await response.text();
                     } finally {clearTimeout(timer)}
-                }""",{'url':url,'data':base64.b64encode(data).decode(),'name':document['filename'],'timeout':NATIVE_TIMEOUT_MS})
+                }""",{'url':url,'data':base64.b64encode(data).decode(),'name':document['filename'],'timeout':NATIVE_TIMEOUT_MS},isolated_context=False)
             return pending.value
         except Exception:
             raise Blocked('upload_verification_failed','The native upload needs owner-bound reconciliation') from None
@@ -329,7 +330,7 @@ class NvidiaNativeDriver:
         if urlsplit(self.browser.page.url).hostname!=NVIDIA:
             self.browser.current_host=NVIDIA
             self.browser.page.goto(self.job['url'],wait_until='domcontentloaded')
-            self.browser.page.wait_for_function("window.workday?.tenant==='nvidia' && !!window.workday.token",timeout=30000)
+            wait_for_page_global(self.browser.page,"window.workday?.tenant==='nvidia' && !!window.workday.token",timeout=30000)
         return read_profile(self.browser.page)
 
     def _json(self,url,headers=None):

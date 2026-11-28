@@ -149,7 +149,7 @@ def test_voice_api_and_dashboard_save_preferences_and_show_the_profile(store, hi
         form = page.locator('#voice-form')
         form.locator('[name=avoid_phrases]').fill('circle back\nreach out')
         form.locator('[name=exclamations]').select_option('never')
-        page.evaluate('refresh()')
+        page.evaluate('refresh()',isolated_context=False)
         expect(form.locator('[name=avoid_phrases]')).to_have_value('circle back\nreach out')
         with page.expect_response('**/api/voice-preferences') as response:
             form.get_by_role('button', name='Save writing preferences').click()
@@ -161,7 +161,7 @@ def test_voice_api_and_dashboard_save_preferences_and_show_the_profile(store, hi
         form.locator('[name=notes]').fill('My unsaved preference')
         voice.save_preferences(store, {'notes': 'Saved in another window'}, 1)
         with page.expect_response('**/api/voice'):
-            page.evaluate("writingVoice.render({...state, materials: [...state.materials, {id: 'refresh-fixture', revision: 1}]})")
+            page.evaluate("writingVoice.render({...state, materials: [...state.materials, {id: 'refresh-fixture', revision: 1}]})",isolated_context=False)
         expect(form.locator('[name=notes]')).to_have_value('My unsaved preference')
         with page.expect_response('**/api/voice-preferences') as response:
             form.get_by_role('button', name='Save writing preferences').click()

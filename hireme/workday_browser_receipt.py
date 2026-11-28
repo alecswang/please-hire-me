@@ -64,7 +64,7 @@ def verify_submission(agent,operation):
             const text=await response.text();if(text.length>2000000)throw new Error('Oversized receipt');
             return {status:response.status,body:JSON.parse(text)};
           }finally{clearTimeout(timer);}
-        }''',url)
+        }''',url,isolated_context=False)
     except Blocked:raise
     except Exception:return False
     if not isinstance(result,dict) or result.get('status')!=200 or not received_record(agent.job,remote,result.get('body')):return False

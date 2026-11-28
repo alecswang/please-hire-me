@@ -159,7 +159,7 @@ def verify(agent,job,info):
         const text=await response.text();if(text.length>2000000)throw new Error('Oversized saved application');
         return {status:response.status,body:JSON.parse(text)};
       }finally{clearTimeout(timer);}
-    }''',url)
+    }''',url,isolated_context=False)
     except Blocked:raise
     except Exception:return None
     if not isinstance(result,dict) or result.get('status')!=200:return None

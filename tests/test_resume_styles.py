@@ -419,7 +419,7 @@ def test_style_controls_preview_save_and_survive_refresh(store, history_server, 
         expect(page.locator('#resume-section-order li').nth(1)).to_contain_text('Experience')
         form.locator('[name=max_bullets]').fill('3')
         # A background refresh must not discard the unsaved choices.
-        page.evaluate('refresh()')
+        page.evaluate('refresh()',isolated_context=False)
         expect(form.locator('[name=max_bullets]')).to_have_value('3')
         with page.expect_response('**/api/resume-preview') as response:
             page.locator('#resume-style-preview').click()

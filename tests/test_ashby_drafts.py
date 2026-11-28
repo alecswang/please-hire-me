@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("fast_form_pacing")
+
 from hireme.ashby_drafts import AshbyDraft,VARIABLES,number_wire,same
 from hireme.browser import Browser
 from hireme.util import Blocked,digest

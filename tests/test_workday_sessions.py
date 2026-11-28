@@ -86,8 +86,8 @@ def test_dashboard_login_retains_verified_session_before_window_closes(store,mon
     context=Context();context.closed=False
     context.close=lambda:setattr(context,'closed',True)
     response=profile(store);response.url=PROFILE_READ
-    page=SimpleNamespace(url=url,goto=lambda *args,**kwargs:None,is_closed=lambda:False,evaluate=lambda *args:True)
-    oauth_page=SimpleNamespace(url=url,is_closed=lambda:False,evaluate=lambda *args:True)
+    page=SimpleNamespace(url=url,goto=lambda *args,**kwargs:None,is_closed=lambda:False,evaluate=lambda *args,**kwargs:True)
+    oauth_page=SimpleNamespace(url=url,is_closed=lambda:False,evaluate=lambda *args,**kwargs:True)
     context.pages=[page,oauth_page]
     def self_read(candidate,job):
         assert candidate is oauth_page
@@ -111,7 +111,7 @@ def test_sign_in_handoff_never_retains_an_unverified_account(store,monkeypatch,s
     from hireme.browser_login import retain_nvidia_sign_in
     context=Context()
     page=SimpleNamespace(url='https://'+NVIDIA+'/en-US/NVIDIAExternalCareerSite',is_closed=lambda:False,
-        evaluate=lambda *args:True,wait_for_timeout=lambda delay:context.pages.clear())
+        evaluate=lambda *args,**kwargs:True,wait_for_timeout=lambda delay:context.pages.clear())
     context.pages=[page]
     response=profile(store,data={'emailAddress':'someone-else@candidate.invalid'},status=200 if signed_in=='wrong_owner' else 403)
     monkeypatch.setattr('hireme.browser_identity.workday_profile_response',lambda *args:response)

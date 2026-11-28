@@ -92,7 +92,7 @@ def test_asset_reads_do_not_grant_other_shards_or_writes(url,method,resource_typ
 def test_real_browser_self_read_carries_the_sites_csrf_token(posting_page,store):
     from hireme.browser_identity import verify_workday_account
     from hireme.workday_profiles import PROFILE_READ
-    posting_page.evaluate('''()=>window.workday={tenant:'nvidia',siteId:'NVIDIAExternalCareerSite',token:'synthetic-csrf'}''')
+    posting_page.evaluate('''()=>window.workday={tenant:'nvidia',siteId:'NVIDIAExternalCareerSite',token:'synthetic-csrf'}''',isolated_context=False)
     reads=[]
     def profile(route):
         reads.append((route.request.method,route.request.headers.get('x-calypso-csrf-token')))
@@ -112,7 +112,7 @@ def test_sign_in_provider_choice_is_an_account_hold_before_password_fields(store
 
 def test_public_signed_out_workday_entry_needs_no_authenticated_profile_read(posting_page,store,monkeypatch):
     from hireme.browser_identity import initial_workday_account
-    posting_page.evaluate("()=>window.workday={tenant:'nvidia',siteId:'NVIDIAExternalCareerSite'}")
+    posting_page.evaluate("()=>window.workday={tenant:'nvidia',siteId:'NVIDIAExternalCareerSite'}",isolated_context=False)
     def forbidden(*args):pytest.fail('A signed-out public posting cannot make an authenticated profile read')
     monkeypatch.setattr('hireme.browser_identity.verify_workday_account',forbidden)
     assert initial_workday_account(SimpleNamespace(page=posting_page,job={'url':URL},store=store)) is False
@@ -126,7 +126,7 @@ def test_public_signed_out_workday_entry_needs_no_authenticated_profile_read(pos
 ])
 def test_public_entry_cannot_skip_ownership_check_for_signed_in_or_foreign_context(posting_page,store,monkeypatch,context):
     from hireme.browser_identity import initial_workday_account
-    posting_page.evaluate('value=>window.workday=value',context);checks=[]
+    posting_page.evaluate('value=>window.workday=value',context,isolated_context=False);checks=[]
     monkeypatch.setattr('hireme.browser_identity.verify_workday_account',lambda agent:checks.append(agent) or False)
     assert initial_workday_account(SimpleNamespace(page=posting_page,job={'url':URL},store=store)) is False
     assert len(checks)==1
@@ -135,7 +135,7 @@ def test_public_entry_cannot_skip_ownership_check_for_signed_in_or_foreign_conte
 @pytest.mark.parametrize('signed_in,expected',[(False,False),(True,'blocked')])
 def test_public_profile_read_failure_never_establishes_ownership(posting_page,store,monkeypatch,signed_in,expected):
     from hireme.browser_identity import initial_workday_account
-    posting_page.evaluate('signed=>window.workday={tenant:"nvidia",siteId:"NVIDIAExternalCareerSite",token:"fixture",user:signed?{name:"Candidate"}:null}',signed_in)
+    posting_page.evaluate('signed=>window.workday={tenant:"nvidia",siteId:"NVIDIAExternalCareerSite",token:"fixture",user:signed?{name:"Candidate"}:null}',signed_in,isolated_context=False)
     def unavailable(*args):raise Blocked('browser_identity_unverified')
     monkeypatch.setattr('hireme.browser_identity.verify_workday_account',unavailable)
     agent=SimpleNamespace(page=posting_page,job={'url':URL},store=store)

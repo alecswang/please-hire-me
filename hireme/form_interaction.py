@@ -1,7 +1,7 @@
 """Keyboard entry and bounded operator waits for hosted application forms."""
 import contextlib
 import json
-import random
+from random import randint
 import re
 import sys
 import time
@@ -31,7 +31,7 @@ VISIBLE = """nodes => nodes.some(e => e.checkVisibility({opacityProperty:true, v
 
 def pace(browser):
     if browser.current_host in HOSTS:
-        browser.page.wait_for_timeout(random.randint(200, 500))
+        browser.page.wait_for_timeout(randint(200, 500))
 
 
 def enter_text(browser, control, value):
@@ -41,7 +41,7 @@ def enter_text(browser, control, value):
     # Replace a parsed or restored value, including when the cursor is mid-field.
     control.press('ControlOrMeta+a')
     if value:
-        delay = random.randint(80, 150)
+        delay = randint(80, 150)
         control.press_sequentially(value, delay=delay, timeout=15000 + len(value) * delay)
     else:
         control.press('Backspace')

@@ -49,7 +49,7 @@ def retain_nvidia_sign_in(store,context,job,timeout=600):
             for page in reversed(pages):
                 if urlsplit(page.url).hostname!=job['host']:continue
                 try:
-                    if not page.evaluate('()=>!!window.workday?.token'):continue
+                    if not page.evaluate('()=>!!window.workday?.token',isolated_context=False):continue
                     response=workday_profile_response(page,job)
                     if response.status!=200:
                         progress('waiting_for_sign_in' if response.status in {401,403} else 'profile_read_failed')

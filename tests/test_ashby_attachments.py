@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("fast_form_pacing")
+
 from hireme.approval_boundary import ApprovalBoundary
 from hireme.ashby_attachments import (ATTACH, CREATE, HOST, attached, file_values,
                                       grant_attachment, grant_upload, observe_attachment)

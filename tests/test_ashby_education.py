@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("fast_form_pacing")
+
 from hireme.answers import resolve,validate_package
 from hireme.ashby_education import schema,wire,school_choice
 from hireme.browser import Browser

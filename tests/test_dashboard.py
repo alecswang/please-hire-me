@@ -5,6 +5,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from hireme.browser_observation import wait_for_page_global
 import pytest
 from hireme.server import serve
 from pathlib import Path
@@ -224,14 +225,14 @@ def test_dashboard_worker_failure_is_visible_and_retryable(store, failure_mode):
             page.goto(base + '/#token=fixture-capability')
             expect(page.locator('#run')).to_be_enabled(timeout=15000); page.locator('#run').click()
             for _ in range(50):
-                page.evaluate('refresh()')
+                page.evaluate('refresh()',isolated_context=False)
                 if page.locator('#worker-error').is_visible(): break
                 page.wait_for_timeout(20)
             expect(page.locator('#worker-error')).to_contain_text('Your last application batch stopped')
             expect(page.locator('#worker-error')).not_to_contain_text('synthetic-private-error-detail')
             expect(page.locator('#run')).to_be_enabled(timeout=15000)
             assert not page.request.get(base + '/api/state', headers={'X-Hireme-Token': 'fixture-capability'}).json()['worker_running']
-            page.locator('#run').click(); page.evaluate('refresh()')
+            page.locator('#run').click(); page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#worker-error')).to_be_hidden(); expect(page.locator('#run')).to_be_enabled(timeout=15000)
             assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='fixture_dashboard_cycle'").fetchone()[0] == (2 if failure_mode == 'cleanup' else 1)
             assert not store.db.execute('SELECT * FROM applications').fetchone()
@@ -260,7 +261,7 @@ def test_dashboard_stops_preparation_without_resuming_submissions(store, job, tm
             expect(page.locator('#pause')).to_be_enabled(); expect(page.locator('#run')).to_be_disabled()
             assert page.locator('#worker-strip button').evaluate_all('(buttons)=>buttons.every(b=>b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight)')
             page.locator('#worker-strip').screenshot(path=str(tmp_path/f'preparation-controls-{width}.png'))
-            page.locator('#pause').click(); page.evaluate('refresh()')
+            page.locator('#pause').click(); page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#worker-state')).to_have_text('Submissions paused')
             expect(page.locator('#worker-error')).to_be_hidden()
             expect(page.locator('#pause')).to_have_text('Resume')
@@ -294,7 +295,7 @@ def test_dashboard_prepares_reviewable_drafts_while_staying_paused(store,job):
             assert page.request.post(base+'/api/prepare',data={}).status==403
             rejected=page.request.post(base+'/api/prepare',data={},headers={'X-Hireme-Token':'fixture-capability'})
             assert rejected.status==400 and 'Pause automatic' in rejected.json()['error']
-            store.update_settings({'live_enabled':False});page.evaluate('refresh()')
+            store.update_settings({'live_enabled':False});page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#prepare')).to_be_enabled()
             page.locator('#prepare').click()
             expect(page.locator('#worker-state')).to_have_text('Preparing applications…')
@@ -306,7 +307,7 @@ def test_dashboard_prepares_reviewable_drafts_while_staying_paused(store,job):
                 row=store.db.execute('SELECT * FROM runs').fetchone()
                 if row and row['status']=='finished':break
                 time.sleep(.02)
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#worker-state')).to_have_text('Submissions paused')
             expect(page.locator('#prepare')).to_be_enabled()
             # The old table already says Prepared while the filter request is
@@ -324,7 +325,7 @@ def test_dashboard_prepares_reviewable_drafts_while_staying_paused(store,job):
                 element.open = true;
                 table(ledgerState.jobs, parent);
                 return parent.querySelector('details[data-evidence-id]').open;
-            }""")
+            }""",isolated_context=False)
             expect(page.locator('#jobs .answer-log')).to_contain_text('test@candidate.invalid')
             assert row['submitted']==0 and json.loads(row['detail'])['prepared']==1
             assert store.db.execute('SELECT state FROM applications').fetchone()[0]=='prepared'
@@ -361,7 +362,7 @@ def test_find_opportunities_and_stop_without_enabling_submissions(tmp_path):
             # Cancellation is cooperative. A single snapshot can still show
             # the worker running; poll its completion rather than depending on
             # the fifteen-second background refresh to update this button.
-            page.wait_for_function('async()=>{await refresh();return !state.worker_running}', timeout=20000)
+            wait_for_page_global(page,'async()=>{await refresh();return !state.worker_running}', timeout=20000)
             expect(page.locator('#discover')).to_be_enabled()
             expect(page.locator('#run')).to_be_disabled()
             store = Store(root)
@@ -374,7 +375,7 @@ def test_find_opportunities_and_stop_without_enabling_submissions(tmp_path):
             # Starting the request is not proof that the worker thread finished.
             # Poll the actual completion instead of racing a single snapshot
             # against the dashboard's fifteen-second background refresh.
-            page.wait_for_function('async()=>{await refresh();return !state.worker_running}', timeout=20000)
+            wait_for_page_global(page,'async()=>{await refresh();return !state.worker_running}', timeout=20000)
             expect(page.locator('#discover')).to_be_enabled()
             expect(page.locator('#runs')).to_contain_text('Opportunity search')
             expect(page.locator('#runs')).to_contain_text('No submissions')
@@ -417,7 +418,7 @@ def test_question_pages_keep_old_employer_context_and_protect_unsaved_answers(st
             assert page.request.get(base + '/api/questions').status == 403
             expect(page.locator('#question-list')).to_contain_text('Acme')
             field = page.locator('#question-list textarea').first
-            field.fill('Unfinished synthetic answer'); field.blur(); page.evaluate('refresh()')
+            field.fill('Unfinished synthetic answer'); field.blur(); page.evaluate('refresh()',isolated_context=False)
             expect(field).to_have_value('Unfinished synthetic answer')
             expect(page.locator('#question-search')).to_be_disabled(); expect(page.locator('#question-next')).to_be_disabled()
             page.locator('#question-list [data-question-discard]').first.click()
@@ -475,7 +476,7 @@ def test_question_review_shows_employer_wording_and_safe_policy_links_before_ans
             expect(question.get_by_text('Unsafe policy')).to_have_count(0)
             expect(question.locator('select').first).to_have_value('')
             expect(question.locator('select').first).to_have_attribute('aria-describedby', explanation.get_attribute('id'))
-            assert page.evaluate('window.badContext === undefined')
+            assert page.evaluate('window.badContext === undefined',isolated_context=False)
             assert_layout_fits_viewport(page)
             assert not errors
             page.screenshot(path=str(tmp_path / f'question-wording-{width}.png'), full_page=True)
@@ -503,7 +504,7 @@ def test_question_review_saves_multiple_checked_choices_without_losing_a_draft(s
             expect(form.get_by_role('checkbox')).to_have_count(4)
             assert not form.evaluate('(form)=>form.checkValidity()')
             form.get_by_label('Docker',exact=True).check();form.get_by_label('Jenkins',exact=True).check()
-            page.locator('#question-list h3').click();page.evaluate('refresh()')
+            page.locator('#question-list h3').click();page.evaluate('refresh()',isolated_context=False)
             expect(form.get_by_label('Docker',exact=True)).to_be_checked()
             expect(form.get_by_label('Jenkins',exact=True)).to_be_checked()
             expect(page.locator('#question-search')).to_be_disabled()
@@ -553,7 +554,7 @@ def test_unresolved_outcome_pages_preserve_old_context_and_require_explicit_veri
             data = page.request.get(base + '/api/outcomes', headers={'X-Hireme-Token': 'fixture-capability'}).json()
             assert all('package' not in row for row in data['applications'])
             field = page.locator('#uncertain textarea').first
-            field.fill('Unfinished synthetic verification'); field.blur(); page.evaluate('refresh()')
+            field.fill('Unfinished synthetic verification'); field.blur(); page.evaluate('refresh()',isolated_context=False)
             expect(field).to_have_value('Unfinished synthetic verification')
             expect(page.locator('#outcome-search')).to_be_disabled(); expect(page.locator('#outcome-filter')).to_be_disabled()
             expect(page.locator('#outcome-next')).to_be_disabled()
@@ -607,11 +608,11 @@ def test_outcome_evidence_loads_only_on_request_retries_and_preserves_reading_fo
             expect(page.locator('#uncertain .answer-log')).to_contain_text('test@candidate.invalid')
             expect(page.locator('#uncertain details[data-outcome-evidence]')).to_contain_text('<Synthetic recorded portal note>')
             assert len(requests) == 2
-            summary.focus(); page.evaluate('refresh()')
+            summary.focus(); page.evaluate('refresh()',isolated_context=False)
             expect(summary).to_be_focused(); expect(page.locator('#uncertain details[data-outcome-evidence]')).to_have_attribute('open', '')
             assert len(requests) == 2
             store.db.execute('UPDATE applications SET updated=? WHERE id=?', ('2026-10-04T00:00:00+00:00', aid))
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(summary).to_be_focused(); expect(page.locator('#uncertain .answer-log')).to_contain_text('test@candidate.invalid')
             assert len(requests) == 3
             assert not errors and page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -641,7 +642,7 @@ def test_compact_holds_preview_opens_complete_ledger_and_keeps_controls_stable(s
             expect(page.locator('#blocked-jobs .opportunity-details')).to_have_count(12)
             button = page.locator('#blocked-jobs .opportunity-details').first
             button.evaluate("element => element.dataset.fixtureStable = 'yes'")
-            button.focus(); page.evaluate('refresh()')
+            button.focus(); page.evaluate('refresh()',isolated_context=False)
             expect(button).to_be_focused(); expect(button).to_have_attribute('data-fixture-stable', 'yes')
             page.locator('#view-all-holds').click()
             expect(page.locator('#heading')).to_have_text('Jobs')
@@ -717,7 +718,7 @@ def test_model_request_budget_counts_all_providers_without_replacing_connection_
             page.locator('#provider-form [name=key]').fill('synthetic-unsaved-key')
             page.locator('#provider-form [name=key]').blur()
             store.db.execute('INSERT INTO model_requests(timestamp,run_id,provider) VALUES(?,?,?)', (stamp, 'fixture-run', 'codex-cli'))
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#model-request-usage')).to_contain_text('3 of 2 requests used today · 0 remaining')
             expect(page.locator('#provider-form [name=provider_model]')).to_have_value('Synthetic unsaved model')
             expect(page.locator('#provider-form [name=key]')).to_have_value('synthetic-unsaved-key')
@@ -898,7 +899,7 @@ def test_dashboard_detects_missing_resume_and_reimport_preserves_fact_drafts(sto
             expect(page.locator('#run')).to_be_enabled()
             open_view(page, 'profile')
             page.locator('#facts-form [name="full_name"]').fill('Unsaved synthetic name')
-            (store.root/'documents'/old).unlink();page.evaluate('refresh()')
+            (store.root/'documents'/old).unlink();page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#resume-state')).to_contain_text('saved resume file is unavailable')
             expect(page.locator('#run')).to_be_disabled()
             expect(page.locator('#facts-form [name="full_name"]')).to_have_value('Unsaved synthetic name')
@@ -910,7 +911,7 @@ def test_dashboard_detects_missing_resume_and_reimport_preserves_fact_drafts(sto
             assert store.facts()['full_name']['value']=='Test Person' and store.settings()['live_enabled']
             selected=store.db.execute("SELECT filename FROM documents WHERE kind='resume'").fetchone()[0]
             (store.root/'documents'/selected).write_bytes(b'Synthetic corrupted PDF')
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#resume-state')).to_contain_text('saved resume file is unavailable')
             page.locator('#resume-upload').set_input_files(str(replacement))
             expect(page.locator('#notice')).to_contain_text('Stored resume PDF repaired from your matching upload')
@@ -1179,7 +1180,7 @@ def test_material_upload_review_and_context_preferences(tmp_path):
             form.locator('select').select_option('personal');form.locator('input[type=checkbox]').check();form.get_by_role('button',name='Save reviewed source',exact=True).click()
             expect(page.locator('#material-list')).to_contain_text('Approved')
             page.evaluate("()=>{window.readingSource=document.querySelector('#material-list article');document.activeElement.blur();}")
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             assert page.evaluate("window.readingSource===document.querySelector('#material-list article')")
             store=Store(root)
             assert store.db.execute('SELECT confirmed,role FROM materials').fetchone()[0]==1
@@ -1193,7 +1194,7 @@ def test_material_upload_review_and_context_preferences(tmp_path):
             source=dict(store.db.execute('SELECT * FROM materials').fetchone())
             stored=store.root/'materials'/source['filename']; stored.unlink()
             store.close()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('.source-file-warning')).to_contain_text('original file is missing')
             expect(page.locator('.material-review').get_by_role('button',name='Save reviewed source',exact=True)).to_be_focused()
             page.locator('#material-upload-form input[type=file]').set_input_files({'name':'research-notes.txt','mimeType':'text/plain','buffer':b'I built Python services for an operational workflow and tested their behavior.'})
@@ -1496,7 +1497,7 @@ def test_preferences_save_unlimited_company_limits_without_resuming(store):
         with sync_playwright() as playwright:
             browser=playwright.chromium.launch();page=browser.new_page(viewport={'width':1440,'height':1000})
             page.goto(base+'/#token=fixture-capability')
-            page.wait_for_function('() => state !== null && refreshing === null')
+            wait_for_page_global(page,'() => state !== null && refreshing === null')
             open_view(page, 'settings')
             count=page.locator('#settings-form [name=max_per_company]')
             cooldown=page.locator('#settings-form [name=company_cooldown_days]')
@@ -1511,7 +1512,7 @@ def test_preferences_save_unlimited_company_limits_without_resuming(store):
             count.scroll_into_view_if_needed()
             page.screenshot(path='/tmp/hireme-unlimited-companies-desktop.png')
             page.set_viewport_size({'width':390,'height':844});page.reload()
-            page.wait_for_function('() => state !== null && refreshing === null')
+            wait_for_page_global(page,'() => state !== null && refreshing === null')
             open_view(page, 'settings')
             expect(count).to_have_value('0');expect(cooldown).to_have_value('0')
             assert_layout_fits_viewport(page)
@@ -1573,12 +1574,12 @@ def test_unsaved_forms_survive_refresh_and_invalid_aliases_are_actionable(tmp_pa
             open_view(page, 'profile')
             field = page.locator('#facts-form [name=full_name]')
             field.fill('Unsaved Candidate'); field.blur()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(field).to_have_value('Unsaved Candidate')
             open_view(page, 'settings')
             locations = page.locator('#settings-form [name=locations]')
             locations.fill('Unsaved location'); locations.blur()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(locations).to_have_value('Unsaved location')
             page.locator('#alias-json-toggle').click()
             page.locator('#settings-form [name=company_aliases]').fill('{broken JSON')
@@ -1587,7 +1588,7 @@ def test_unsaved_forms_survive_refresh_and_invalid_aliases_are_actionable(tmp_pa
             expect(page.get_by_role('button', name='Save preferences', exact=True)).to_be_enabled()
             expect(locations).to_have_value('Unsaved location')
             page.route('**/api/state*', lambda route: route.abort())
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#connection-status')).to_be_visible()
             page.unroute('**/api/state*'); page.locator('#retry-connection').click()
             expect(page.locator('#connection-status')).to_be_hidden()
@@ -1619,7 +1620,7 @@ def test_company_name_editor_preserves_drafts_and_round_trips_json(tmp_path):
             expect(rows).to_have_count(2)
             rows.nth(1).locator('[data-alias-other]').fill('Beta LLC')
             rows.nth(1).locator('[data-alias-main]').fill('Beta'); rows.nth(1).locator('[data-alias-main]').blur()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(rows.nth(1).locator('[data-alias-other]')).to_have_value('Beta LLC')
             expect(page.locator('[data-draft-for=settings-form]')).to_contain_text('Unsaved changes')
             page.get_by_role('button', name='Save preferences', exact=True).click()
@@ -1668,7 +1669,7 @@ def test_essential_facts_optional_toggle_and_provider_fields(tmp_path):
             for key in BOOLEANS:expect(page.locator(f'#facts-form [name={key}]')).to_have_attribute('pattern','Yes|No')
             page.locator('#facts-form [name=preferred_name]').fill('Saved in my draft')
             page.locator('#show-optional-facts').uncheck()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             page.locator('#show-optional-facts').check()
             expect(page.locator('#facts-form [name=preferred_name]')).to_have_value('Saved in my draft')
             expect(page.locator('[data-draft-for=facts-form]')).to_contain_text('Unsaved changes')
@@ -1676,7 +1677,7 @@ def test_essential_facts_optional_toggle_and_provider_fields(tmp_path):
             expect(page.locator('#provider-key-field')).to_be_hidden()
             page.locator('#provider-form [name=model_effort]').select_option('high')
             page.locator('#provider-form [name=model_escalation]').check()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#provider-form [name=model_effort]')).to_have_value('high')
             expect(page.locator('#provider-form [name=model_escalation]')).to_be_checked()
             page.locator('#provider-form [name=provider]').select_option('openai-api')
@@ -1684,7 +1685,7 @@ def test_essential_facts_optional_toggle_and_provider_fields(tmp_path):
             expect(page.locator('#provider-form [name=provider_model]')).to_have_attribute('required', '')
             page.locator('#provider-form [name=provider_model]').fill('fixture-model')
             page.locator('#provider-form [name=provider_model]').blur()
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#provider-key-field')).to_be_visible()
             expect(page.locator('#provider-form [name=provider_model]')).to_have_value('fixture-model')
             page.locator('#provider-form [name=key]').fill('synthetic-unused-provider-key')
@@ -1758,7 +1759,7 @@ def test_opportunity_dialog_and_approved_wording_edits(store, job):
             page.locator('#templates summary').click()
             text = page.locator('#templates textarea')
             text.fill('I built a TypeScript service and measured every deployment.')
-            text.blur(); page.evaluate('refresh()')
+            text.blur(); page.evaluate('refresh()',isolated_context=False)
             expect(text).to_have_value('I built a TypeScript service and measured every deployment.')
             page.get_by_role('button', name='Save revised wording', exact=True).click()
             expect(page.locator('#notice')).to_contain_text('Revised wording saved')
@@ -1859,11 +1860,11 @@ def test_full_ledger_search_and_pagination_preserve_old_evidence(store,tmp_path)
             expect(page.locator('#jobs')).to_have_attribute('aria-busy','true')
             # An ordinary snapshot render used to re-enable paging while its
             # request was outstanding. Polling must join that same read.
-            page.evaluate('render()')
+            page.evaluate('render()',isolated_context=False)
             expect(page.locator('#ledger-next')).to_be_disabled()
             with page.expect_response(lambda response:'/api/state?' in response.url):
-                page.evaluate('void refresh()')
-            page.evaluate('render()')
+                page.evaluate('void refresh()',isolated_context=False)
+            page.evaluate('render()',isolated_context=False)
             expect(page.locator('#ledger-next')).to_be_disabled()
             assert len(pending)==1
             pending[0].continue_()
@@ -2071,14 +2072,14 @@ def test_record_evidence_loads_on_demand_retries_and_stays_open_after_refresh(st
                 while not pending_images and time.monotonic()<deadline:page.wait_for_timeout(20)
                 assert len(pending_images)==1
                 page.locator('#job-search').fill('Acme')
-                page.evaluate('refresh()')
+                page.evaluate('refresh()',isolated_context=False)
                 expect(page.locator('#jobs').get_by_role('button',name='View confirmation')).to_be_disabled()
                 pending_images[0].fulfill(status=200,body='Synthetic invalid image',content_type='image/jpeg')
             expect(page.locator('#jobs')).to_contain_text('The recorded image could not be displayed')
             page.locator('#jobs').screenshot(path=str(store.root/'receipt-error-view.png'))
             if refresh_while_image_pending:
                 page.locator('#job-search').fill('Engineer')
-                page.evaluate('refresh()')
+                page.evaluate('refresh()',isolated_context=False)
                 expect(page.locator('#jobs')).to_contain_text('The recorded image could not be displayed')
                 assert len(images)==1
             page.unroute('**/api/screenshot/*')
@@ -2086,7 +2087,7 @@ def test_record_evidence_loads_on_demand_retries_and_stays_open_after_refresh(st
             expect(page.locator('#jobs img.evidence')).to_be_visible()
             expect(page.locator('#jobs img.evidence')).to_have_js_property('naturalWidth',viewport_width,timeout=15000)
             assert len(images) == 2
-            summary.focus(); page.evaluate('refresh()')
+            summary.focus(); page.evaluate('refresh()',isolated_context=False)
             expect(summary.locator('..')).to_have_attribute('open', '')
             expect(summary).to_be_focused()
             expect(page.locator('#jobs')).to_contain_text(store.facts()['email']['value'])
@@ -2098,11 +2099,11 @@ def test_record_evidence_loads_on_demand_retries_and_stays_open_after_refresh(st
             expect(page.locator('#jobs')).to_contain_text(store.facts()['email']['value'])
             assert len(requests) == 2 and not errors
             diagnostic = page.locator('#jobs .diagnostic summary')
-            diagnostic.click(); page.evaluate('refresh()')
+            diagnostic.click(); page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#jobs .diagnostic')).to_have_attribute('open', '')
             expect(diagnostic).to_be_focused()
             store.reconcile(aid, True, 'Synthetic employer verification confirmed submission')
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(page.locator('#jobs')).to_contain_text('Submitted')
             expect(page.locator('#jobs')).to_contain_text(store.facts()['email']['value'])
             assert len(requests) == 3
@@ -2149,7 +2150,7 @@ def test_account_queue_pages_old_holds_and_preserves_verification_drafts(store):
             proof.fill('Unsaved synthetic verification evidence')
             expect(page.locator('#account-next')).to_be_disabled()
             expect(page.locator('#account-search')).to_be_disabled()
-            proof.blur(); page.evaluate('refresh()')
+            proof.blur(); page.evaluate('refresh()',isolated_context=False)
             expect(proof).to_have_value('Unsaved synthetic verification evidence')
             page.locator('#employer-accounts').get_by_role('button', name='Discard draft').first.click()
             expect(page.locator('#account-next')).to_be_enabled()
@@ -2395,7 +2396,7 @@ def test_backup_check_browser_retry_isolation_and_authentication(store, tmp_path
             expect(page.locator('#backup-check-result')).to_contain_text('Backup checks passed')
             expect(page.locator('#backup-check-result')).to_contain_text('test@candidate.invalid')
             page.evaluate('window.backupReportNode = document.querySelector("#backup-check-result").firstElementChild')
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             assert page.evaluate('backupReportNode === document.querySelector("#backup-check-result").firstElementChild')
             page.locator('#backup-check-file').set_input_files({'name':'damaged.zip','mimeType':'application/zip','buffer':b'not a zip'})
             expect(page.locator('#backup-check-result')).to_be_hidden()
@@ -2439,7 +2440,7 @@ def test_posting_csv_browser_previews_retries_and_keeps_attempt_history(store, j
             assert page.locator('#posting-import-preview img').count() == 0
             assert store.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0] == 1
             page.evaluate('window.csvPreviewNode = document.querySelector("#posting-import-preview").firstElementChild')
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             assert page.evaluate('csvPreviewNode === document.querySelector("#posting-import-preview").firstElementChild')
             page.route('**/api/posting-import',lambda route:route.abort())
             page.locator('#posting-import-save').click()
@@ -2502,7 +2503,7 @@ def test_saved_views_browser_restore_filters_retry_and_preserve_private_drafts(s
             open_view(page, 'settings');expect(page.locator('#settings-form [name=schedule_hours]')).to_have_value('7')
             open_view(page, 'opportunities')
             replace=page.get_by_role('button',name='Replace with current filters: My prepared roles',exact=True)
-            replace.focus();page.evaluate('window.savedViewButton=document.activeElement');page.evaluate('refresh()')
+            replace.focus();page.evaluate('window.savedViewButton=document.activeElement');page.evaluate('refresh()',isolated_context=False)
             assert page.evaluate('savedViewButton===document.activeElement')
             page.locator('#job-search').fill('Python');replace.click()
             expect(page.locator('#saved-views')).to_contain_text('Search: Python')
@@ -2534,7 +2535,7 @@ def test_tool_search_navigates_without_writes_and_preserves_drafts_and_keyboard_
             page.on('pageerror',lambda error:errors.append(str(error)))
             page.on('request',lambda request:writes.append(request.url) if request.method=='POST' else None)
             page.goto(base+'/#token=fixture-capability'); open_view(page, 'opportunities');expect(page.locator('#run')).to_be_enabled()
-            assert page.evaluate('toolDestinations.every(item=>document.querySelector(item.target))')
+            assert page.evaluate('toolDestinations.every(item=>document.querySelector(item.target))',isolated_context=False)
             open_view(page, 'settings');page.locator('#settings-form [name=schedule_hours]').fill('7')
             origin=page.locator('#settings-form [name=schedule_hours]');origin.focus()
             page.keyboard.press('Control+k')
@@ -2585,7 +2586,7 @@ def test_pending_form_save_freezes_its_payload_and_preserves_other_form_drafts(s
             assert pending[0].request.post_data_json['min_fit_score']==51
             assert form.evaluate("form=>!form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))")
             assert len(pending)==1 and page.url==base+'/'
-            page.evaluate('refresh()');expect(field).to_be_disabled();expect(field).to_have_value('51')
+            page.evaluate('refresh()',isolated_context=False);expect(field).to_be_disabled();expect(field).to_have_value('51')
             open_view(page, 'profile');page.locator('#show-optional-facts').check()
             draft=page.locator('#facts-form [name=preferred_name]');draft.fill('New private draft while preferences save')
             pending.pop().continue_()
@@ -2716,25 +2717,25 @@ def test_source_page_load_queues_followup_saves_and_preserves_other_section_focu
             stale=page.request.get(base+'/api/state?material_offset=20',headers={'X-Hireme-Token':'fixture-capability'}).json()
             pause_first_request(page,'**/api/state?material_offset=20',pending)
             with page.expect_request('**/api/state?material_offset=20'):page.get_by_role('button',name='Older sources',exact=True).click()
-            page.wait_for_function('()=>materialPagingBusy')
-            page.evaluate('()=>{window.refreshesFinished=0;refresh().then(()=>refreshesFinished++);refresh().then(()=>refreshesFinished++)}')
+            wait_for_page_global(page,'()=>materialPagingBusy')
+            page.evaluate('()=>{window.refreshesFinished=0;refresh().then(()=>refreshesFinished++);refresh().then(()=>refreshesFinished++)}',isolated_context=False)
             open_view(page, 'settings')
             score=page.locator('#settings-form [name=min_fit_score]');score.fill('57')
             with page.expect_response('**/api/settings'):page.get_by_role('button',name='Save preferences',exact=True).click()
             expect(page.locator('#settings-form')).to_have_attribute('data-saving','true')
             expect(score).to_be_disabled()
-            assert store.settings()['min_fit_score']==57 and page.evaluate('refreshesFinished')==0
+            assert store.settings()['min_fit_score']==57 and page.evaluate('refreshesFinished',isolated_context=False)==0
             open_view(page, 'profile')
             draft=page.locator('#facts-form [name=first_name]');draft.fill('Independent unsaved name')
             if failed_page:pending.pop().fulfill(status=503,json={'error':'Synthetic interrupted source page'})
             else:pending.pop().fulfill(json=stale)
             # Wait for both queued refreshes, including the follow-up server read.
             # Keep a bounded failure if a deferred save becomes stuck.
-            page.wait_for_function('()=>refreshesFinished===2', timeout=20000)
+            wait_for_page_global(page,'()=>refreshesFinished===2', timeout=20000)
             expect(page.locator('#settings-form')).not_to_have_attribute('data-saving','true')
             expect(draft).to_have_value('Independent unsaved name');expect(draft).to_be_focused()
             expect(page.locator('#material-list article')).to_have_count(20 if failed_page else 5)
-            assert page.evaluate('state.settings.min_fit_score')==57 and len(reads)==(1 if failed_page else 2)
+            assert page.evaluate('state.settings.min_fit_score',isolated_context=False)==57 and len(reads)==(1 if failed_page else 2)
             open_view(page, 'settings');expect(score).to_have_value('57');expect(score).to_be_enabled()
             assert not errors and store.facts()['first_name']['value']=='Test'
             browser.close()
@@ -2758,7 +2759,7 @@ def test_saved_view_requests_release_queued_preference_refresh_on_success_or_fai
             browser=p.chromium.launch();page=browser.new_page(viewport={'width':390,'height':844})
             pending=[];errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(base+'/#token=fixture-capability'); open_view(page, 'opportunities')
-            page.wait_for_function('()=>!refreshing && ledgerState!==null')
+            wait_for_page_global(page,'()=>!refreshing && ledgerState!==null')
             page.locator('#saved-views-panel summary').click()
             pattern='**/api/saved-view' if operation=='save' else '**/api/jobs?*'
             pause_first_request(page,pattern,pending)
@@ -2776,14 +2777,14 @@ def test_saved_view_requests_release_queued_preference_refresh_on_success_or_fai
             # The failed view must release its barrier and finish the queued
             # server read before the save guard can release its controls.
             try:
-                page.wait_for_function('()=>!savedViewBusy && deferredRefresh===null && !refreshing', timeout=20000)
+                wait_for_page_global(page,'()=>!savedViewBusy && deferredRefresh===null && !refreshing', timeout=20000)
             except Exception:
-                print('Synthetic saved-view queue diagnostic',page.evaluate('()=>({savedViewBusy,deferred:deferredRefresh!==null,refreshing:refreshing!==null,materialPagingBusy,score:state.settings.min_fit_score,saving:document.querySelector("#settings-form").dataset.saving})'), 'pending',len(pending),'errors',errors)
+                print('Synthetic saved-view queue diagnostic',page.evaluate('()=>({savedViewBusy,deferred:deferredRefresh!==null,refreshing:refreshing!==null,materialPagingBusy,score:state.settings.min_fit_score,saving:document.querySelector("#settings-form").dataset.saving})',isolated_context=False), 'pending',len(pending),'errors',errors)
                 raise
             expect(page.locator('#settings-form')).not_to_have_attribute('data-saving','true')
             expect(score).to_have_value('59');expect(score).to_be_enabled()
-            assert page.evaluate('state.settings.min_fit_score')==59 and store.settings()['min_fit_score']==59
-            assert not page.evaluate('savedViewBusy || deferredRefresh!==null') and not errors
+            assert page.evaluate('state.settings.min_fit_score',isolated_context=False)==59 and store.settings()['min_fit_score']==59
+            assert not page.evaluate('savedViewBusy || deferredRefresh!==null',isolated_context=False) and not errors
             assert not store.db.execute('SELECT * FROM model_requests').fetchone()
             browser.close()
     finally:process.terminate();process.join(5)
@@ -2807,7 +2808,7 @@ def test_discard_fact_edits_restores_confirmed_values_and_unconfirmed_proposals_
             page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(base+'/#token=fixture-capability')
             # Discard starts with loaded saved values, after bootstrap rendering.
-            page.wait_for_function('() => state !== null && refreshing === null',timeout=30000)
+            wait_for_page_global(page,'() => state !== null && refreshing === null',timeout=30000)
             open_view(page, 'settings')
             preference=page.locator('#settings-form [name=locations]');preference.fill('Separate unsaved location')
             open_view(page, 'profile');page.locator('#show-optional-facts').check()
@@ -2821,7 +2822,7 @@ def test_discard_fact_edits_restores_confirmed_values_and_unconfirmed_proposals_
             expect(page.get_by_role('button',name='Save confirmed facts',exact=True)).to_be_focused()
             expect(page.locator('[data-draft-for=facts-form]')).to_be_empty();expect(discard).to_be_disabled()
             assert page.evaluate("()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}")
-            page.evaluate('refresh()');expect(nickname).to_have_value('Synthetic extracted nickname')
+            page.evaluate('refresh()',isolated_context=False);expect(nickname).to_have_value('Synthetic extracted nickname')
             open_view(page, 'settings');expect(preference).to_have_value('Separate unsaved location')
             page.locator('#discard-preferences').click()
             assert not page.evaluate("()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}")
@@ -2921,7 +2922,7 @@ def test_pending_note_save_and_closed_dialog_keep_other_opportunity_drafts_separ
             page.get_by_role('button',name=f"View details for {other['company']} · {other['title']}",exact=True).click()
             page.locator('#opportunity-notes summary').click();expect(field).to_have_value('Second opportunity unsaved draft')
             page.get_by_role('button',name='Discard edits and reload',exact=True).click();expect(field).to_have_value('')
-            assert not page.evaluate('()=>opportunityNotes.hasDrafts()') and not errors
+            assert not page.evaluate('()=>opportunityNotes.hasDrafts()',isolated_context=False) and not errors
             browser.close()
     finally:process.terminate();process.join(5)
 
@@ -2955,7 +2956,7 @@ def test_supplied_employer_credentials_auth_retry_duplicate_save_and_secret_clea
             pending[0].fulfill(status=400,content_type='application/json',body=json.dumps({'error':'Synthetic storage failure; try again'}))
             expect(page.locator('#account-credentials-feedback')).to_contain_text('Synthetic storage failure')
             expect(form.locator('[name=password]')).to_have_value(secret)
-            page.evaluate('refresh()');expect(form.locator('[name=password]')).to_have_value(secret)
+            page.evaluate('refresh()',isolated_context=False);expect(form.locator('[name=password]')).to_have_value(secret)
             form.locator('button').click()
             expect(page.locator('#account-credentials-feedback')).to_contain_text('Credentials saved privately')
             expect(form.locator('[name=password]')).to_have_value('');expect(form.locator('[name=confirmation]')).to_have_value('')
@@ -2988,7 +2989,7 @@ def test_latest_cycle_displays_reviewed_receipt_without_erasing_original_outcome
             confirmed=page.locator('#cycle-funnel > div').filter(has=page.get_by_text('Confirmed',exact=True)).locator('dd')
             expect(confirmed).to_have_text('0')
             store.reconcile(aid,True,'Inspected the employer receipt in the saved screenshot')
-            page.evaluate('refresh()')
+            page.evaluate('refresh()',isolated_context=False)
             expect(confirmed).to_have_text('1')
             expect(page.locator('#cycle-funnel-status')).to_contain_text('1 outcome updated after review')
             assert json.loads(store.db.execute("SELECT detail FROM events WHERE kind='application_finished'").fetchone()[0])['outcome']=='unknown'

@@ -4,6 +4,7 @@ import multiprocessing
 import socket
 from pathlib import Path
 
+from hireme.browser_observation import wait_for_page_global
 import pytest
 from tests.test_dashboard import launch, wait_for_dashboard
 
@@ -35,16 +36,16 @@ def test_stalled_read_releases_refresh_and_preserves_draft(tmp_path, width):
                 };
                 window.refreshDone = false;
                 refresh().then(() => window.refreshDone = true);
-            }''')
+            }''',isolated_context=False)
             page.clock.fast_forward(30001)
             expect(page.locator('#connection-status')).to_be_visible()
             expect(page.locator('#connection-message')).to_contain_text('too long to respond')
-            page.wait_for_function('window.refreshDone')
+            wait_for_page_global(page,'window.refreshDone')
             expect(draft).to_have_value('Unsaved applicant draft')
-            assert page.evaluate('refreshing === null')
+            assert page.evaluate('refreshing === null',isolated_context=False)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             page.screenshot(path=f'/tmp/hireme-hardening-timeout-{width}.png', full_page=True)
-            page.evaluate('window.fetch = window.originalFetch')
+            page.evaluate('window.fetch = window.originalFetch',isolated_context=False)
             page.locator('#retry-connection').click()
             expect(page.locator('#connection-status')).to_be_hidden()
             expect(draft).to_have_value('Unsaved applicant draft')
@@ -59,11 +60,11 @@ def test_stalled_read_releases_refresh_and_preserves_draft(tmp_path, width):
                     window.completeWrite = () => resolve(new Response('{"ok":true}', {status:200}));
                 });
                 api('/api/synthetic-write', {value:'fixture'}).then(() => window.writeDone = true);
-            }''')
+            }''',isolated_context=False)
             page.clock.fast_forward(30001)
-            assert page.evaluate('!window.writeDone && window.writeSignal === undefined')
-            page.evaluate('window.completeWrite()')
-            page.wait_for_function('window.writeDone')
+            assert page.evaluate('!window.writeDone && window.writeSignal === undefined',isolated_context=False)
+            page.evaluate('window.completeWrite()',isolated_context=False)
+            wait_for_page_global(page,'window.writeDone')
             browser.close()
     finally:
         process.terminate(); process.join(5)
