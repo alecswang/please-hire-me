@@ -141,9 +141,14 @@ def test_post_intent_denial_is_persisted_when_it_arrives_during_guard_dom_read(s
             assert store.db.execute("SELECT count(*) FROM events WHERE kind='post_submit_write_blocked'").fetchone()[0]==0
             yielded.append(True);browser._route(route)
         return False
-    def locator(selector):
-        return SimpleNamespace(count=lambda:0,evaluate_all=frames_read,inner_text=lambda **kwargs:RECEIPT)
-    browser.page=SimpleNamespace(url='https://'+host+'/fixture',locator=locator)
+    def locator(selector=None):
+        # Verification prompts compose locators; every composite reads nothing visible.
+        value=SimpleNamespace(count=lambda:0,evaluate_all=frames_read,inner_text=lambda **kwargs:RECEIPT)
+        value.or_=value.and_=lambda other:value
+        value.filter=lambda **kwargs:value
+        return value
+    browser.page=SimpleNamespace(url='https://'+host+'/fixture',locator=locator,
+        get_by_label=lambda *args,**kwargs:locator(),get_by_text=lambda *args,**kwargs:locator())
     assert browser._guard(job)==RECEIPT
     assert browser._guard(job)==RECEIPT
     assert aborted==[True] and continued==[]

@@ -105,7 +105,7 @@ class AuthGrant:
             else ApprovalBoundary(self.store,agent.job,require_live=True))
         self.generation=self.store.control_generation()
         self.context=agent.page.evaluate('''()=>({tenant:workday.tenant,site:workday.siteId,
-            secure:sessionStorage.getItem('sessionSecureToken'),location:location.pathname+location.search})''')
+            secure:sessionStorage.getItem('sessionSecureToken'),location:location.pathname+location.search})''',isolated_context=False)
         if (self.context.get('tenant')!=self.site.tenant or self.context.get('site')!=self.site.site
                 or urlsplit(agent.page.url).hostname!=self.site.host):raise Blocked('account_identity_unconfirmed')
 
