@@ -55,7 +55,7 @@ jobs:
       - run: python -m pip install -r requirements/development.lock
       - run: python -m pip install --no-deps -e .
       - run: python -m pip check
-      - run: python -m playwright install --with-deps chromium
+      - run: python -m patchright install --with-deps chromium
       - name: Install age for encrypted backup verification (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y age

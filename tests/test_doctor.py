@@ -13,7 +13,7 @@ def readiness(ready=True):
 
 
 @pytest.mark.parametrize('channel,guidance', [
-    ('chromium','python -m playwright install chromium'),
+    ('chromium','python -m patchright install chromium'),
     ('system-chromium','Install system Chromium.'),
 ])
 def test_doctor_reports_next_steps_without_changing_worker_or_request_budget(store,monkeypatch,channel,guidance):

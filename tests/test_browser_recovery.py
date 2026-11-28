@@ -89,12 +89,12 @@ def test_parent_change_is_inspected_before_filling_reused_control(store,ats):
       document.getElementById('name').addEventListener('input',()=>{
         const email=document.getElementById('email');
         document.querySelector('label[for=email]').textContent='Unapproved new question';
-        email.addEventListener('input',()=>window.staleWrite=true);
+        email.addEventListener('input',()=>document.documentElement.dataset.staleWrite=true);
       });</script></body>''')
     with Browser(store,test_url=ats[0]) as browser:
         browser.page.route(ats[0]+'/**',lambda route:route.fulfill(status=200,content_type='text/html',body=html))
         with pytest.raises(Blocked,match='form_changed'):browser.apply(local_job(store,ats))
-        assert not browser.page.evaluate('window.staleWrite||false')
+        assert not browser.page.evaluate('document.documentElement.dataset.staleWrite||false')
     assert not ats[1]
 
 

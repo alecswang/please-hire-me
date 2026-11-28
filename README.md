@@ -28,7 +28,7 @@ cd please-hire-me
 ./setup.sh
 ```
 
-New desktop profiles use installed Google Chrome in a visible window. To use the bundled Chromium instead, select it in Preferences. Setup installs pinned dependencies and Chromium, starts the dashboard, and opens your browser when available. Use the printed dashboard URL, including its token. Keep the terminal open; **Ctrl+C** stops the dashboard. If Linux browser libraries are missing, install them with `.venv/bin/python -m playwright install-deps chromium` using an account allowed to install OS packages.
+New desktop profiles use installed Google Chrome in a visible window. To use the bundled Chromium instead, select it in Preferences. Setup installs pinned dependencies and Chromium, starts the dashboard, and opens your browser when available. Use the printed dashboard URL, including its token. Keep the terminal open; **Ctrl+C** stops the dashboard. If Linux browser libraries are missing, install them with `.venv/bin/python -m patchright install-deps chromium` using an account allowed to install OS packages.
 
 To start it again after installation:
 

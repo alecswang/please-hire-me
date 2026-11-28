@@ -42,6 +42,14 @@ rsync -a --exclude __pycache__ --exclude '*.pyc' "$REPO/hireme" "$WORK/src/"
 echo "Cloning $CURRENT -> $TARGET"
 cp -a "$CURRENT" "$TARGET"
 "$TARGET/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps --force-reinstall "$WORK"/wheel/*.whl
+"$TARGET/bin/python" -m pip install -r "$REPO/requirements/runtime.lock"
+CHANNEL="$("$TARGET/bin/python" -I -c 'import sqlite3,sys
+from hireme.config import read_settings
+with sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True) as db:
+    print(read_settings(db)["browser_channel"])' "$DATA/ledger.sqlite3")"
+if [[ "$CHANNEL" == "chromium" ]]; then
+  "$TARGET/bin/python" -m patchright install chromium
+fi
 find "$TARGET" -name __pycache__ -path '*hireme*' -prune -exec rm -rf {} +
 
 fingerprint() { (cd "$WORK" && "$1" -I -c 'from hireme.rollout import code_fingerprint;print(code_fingerprint())'); }

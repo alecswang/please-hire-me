@@ -12,10 +12,10 @@ The worker must never invent facts, retry uncertain submissions, exceed company/
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements/development.lock
 .venv/bin/python -m pip install --no-deps -e .
-.venv/bin/python -m playwright install chromium
+.venv/bin/python -m patchright install chromium
 ```
 
-On Linux, install missing Chromium system libraries with `playwright install-deps chromium` using an account allowed to install OS packages. This setup does not start the dashboard or change applicant preferences.
+On Linux, install missing Chromium system libraries with `patchright install-deps chromium` using an account allowed to install OS packages. This setup does not start the dashboard or change applicant preferences.
 
 ## Validate changes
 

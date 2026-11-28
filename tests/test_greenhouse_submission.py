@@ -102,7 +102,7 @@ def setup_native(store, *, extra_questions=None, extra_fields=None, documents=No
     state = {'url': url, 'timezone': 'America/Los_Angeles', 'loaders': {
         'root': {'internal': False, 'preview': False, 'urlToken': 'acme',
                  'ENV': {'JBEN_URL': 'https://' + canonical}}, ROUTE: route}}
-    browser = SimpleNamespace(store=store, current_host=job['host'], page=SimpleNamespace(url=url, evaluate=lambda _: state),
+    browser = SimpleNamespace(store=store, current_host=job['host'], page=SimpleNamespace(url=url, evaluate=lambda _, *, isolated_context: state),
                               greenhouse_uploads={}, greenhouse_upload_fields={}, greenhouse_native_options={},
                               uploaded_files=set(), upload_payloads={}, write_boundary=None, attempted=False)
     for document in documents:
@@ -323,7 +323,7 @@ def city_setup(store):
     values = setup_native(store, extra_questions=[question], extra_fields=[city])
     browser, _, _, _, state, _ = values
     embedded(browser, state)
-    browser.page.evaluate = lambda expression, arg=None: state if arg is None else [str(value) for value in arg]
+    browser.page.evaluate = lambda expression, arg=None, *, isolated_context=True: state if arg is None else [str(value) for value in arg]
     feature = {'geometry': {'type': 'Point', 'coordinates': [-70.25, 40.5]},
                'properties': {'id': 'city-1', 'layer': 'locality', 'country': 'United States',
                               'country_code': 'US', 'label': 'Test City, RG, USA', 'region': 'Region'}}

@@ -496,15 +496,15 @@ fetch(endpoint,{method:'POST',body:JSON.stringify({operationName:'ApiJobPosting'
 for(const el of document.querySelectorAll('input:not([type=file])'))el.addEventListener('input',()=>{
 window.fixtureLastSave=fetch(endpoint,{method:'POST',body:JSON.stringify({operationName:'ApiSetFormValue',query,variables:{organizationHostedJobsPageName:'acme',formRenderIdentifier:'''+json.dumps(RENDER)+''',formDefinitionIdentifier:'''+json.dumps(DEFINITION)+''',path:el.id,value:el.value}})}).catch(()=>{});
 });
-document.querySelector('form').onsubmit=e=>{e.preventDefault();window.fixtureClicks=(window.fixtureClicks||0)+1;
+document.querySelector('form').onsubmit=e=>{e.preventDefault();document.documentElement.dataset.fixtureClicks=(Number(document.documentElement.dataset.fixtureClicks||0))+1;
 const frame=document.createElement('iframe');frame.id='fixture-challenge';frame.src='https://www.google.com/recaptcha/api2/bframe';frame.style='width:300px;height:100px';document.body.append(frame);};
-window.fixtureHumanCompleted=async mode=>{
+document.addEventListener('fixture-human-completed',async ()=>{const mode=document.documentElement.dataset.fixtureMode;
 if(mode==='changed_field'){const input=document.getElementById('_systemfield_email');input.value='unapproved@candidate.invalid';input.dispatchEvent(new Event('input'));await window.fixtureLastSave;}
 if(mode!=='lingering_frame')document.getElementById('fixture-challenge').remove();
 if(mode==='changed_payload')finalPayload.variables.answer='unapproved';
 try{const response=await fetch(endpoint,{method:'POST',body:JSON.stringify(finalPayload)});if(response.ok){
 const frame=document.getElementById('fixture-challenge');document.body.innerHTML='Thank you for applying. Your application was received.';if(frame)document.body.append(frame);}}catch{}
-};</script>'''
+});</script>'''
     html=documents.html(html)
     headed=os.environ.get('HIREME_TEST_HUMAN_VISIBLE')=='1'
     if headed:store.update_settings({'headless':False})
@@ -521,9 +521,9 @@ const frame=document.getElementById('fixture-challenge');document.body.innerHTML
         def event(kind,subject,detail):
             actual_event(kind,subject,detail)
             if kind=='human_verification' and detail['phase']=='challenge':
-                clicks.append(b.page.evaluate('()=>window.fixtureClicks'))
+                clicks.append(b.page.evaluate('()=>Number(document.documentElement.dataset.fixtureClicks)'))
                 if mode=='pause':store.update_settings({'live_enabled':False})
-                elif mode!='timeout':b.page.evaluate('(mode)=>window.fixtureHumanCompleted(mode)',mode)
+                elif mode!='timeout':b.page.evaluate("mode=>{document.documentElement.dataset.fixtureMode=mode;document.dispatchEvent(new Event('fixture-human-completed'))}",mode)
         monkeypatch.setattr(store,'event',event)
         class Route:
             def __init__(self,route):self.route=route;self.request=route.request
@@ -1263,7 +1263,12 @@ def test_browser_routes_canonical_school_lookup_and_exact_history_save(store,job
     value=[{'canonicalSchoolId':'unverified' if mode=='unverified_id' else 'fixture-school','schoolName':SCHOOL}]
     data=request(value,path=SCHOOL_PATH)[1];writes=[]
     html='<h1>Synthetic school widget</h1><script>window.lookup='+json.dumps(json.loads(read.post_data))+';window.save='+json.dumps(data)+''';
-window.post = data => fetch('/api/non-user-graphql', {method:'POST',body:JSON.stringify(data)}).then(r=>r.json()).catch(()=>null);
+for(const [command,payload] of Object.entries({lookup,save})){
+ document.addEventListener(command,async ()=>{
+  await fetch('/api/non-user-graphql',{method:'POST',body:JSON.stringify(payload)}).catch(()=>null);
+  document.documentElement.dataset.completed=command;
+ });
+}
 </script>'''
     with Browser(store) as b:
         b.current_host='jobs.ashbyhq.com';b.ashby_draft=d
@@ -1286,12 +1291,14 @@ window.post = data => fetch('/api/non-user-graphql', {method:'POST',body:JSON.st
             else:b._route(Route(route))
         b.page.route('**/*',serve)
         b.page.goto(d.job['url'])
-        b.page.evaluate('() => post(lookup)')
+        b.page.evaluate("document.dispatchEvent(new Event('lookup'))")
+        b.page.locator('html[data-completed=lookup]').wait_for()
         deadline=time.monotonic()+10
         while not d.schools and time.monotonic()<deadline:b.page.wait_for_timeout(50)
         assert d.schools=={SCHOOL:{'fixture-school'}}
         d.enable(b,proof['answers'],proof)
-        b.page.evaluate('() => post(save)')
+        b.page.evaluate("document.dispatchEvent(new Event('save'))")
+        b.page.locator('html[data-completed=save]').wait_for()
         deadline=time.monotonic()+10
         while mode!='unverified_id' and not (d.complete or d.failed) and time.monotonic()<deadline:b.page.wait_for_timeout(50)
         assert len(writes)==(mode!='unverified_id')
@@ -1429,7 +1436,12 @@ def test_browser_routes_location_lookup_and_only_the_selected_object(store,job,p
     value={'text':LOCATION,'providerLocationId':'fixture-city' if mode!='unverified_id' else 'unverified'}
     data=request(value,path='_systemfield_location')[1];writes=[]
     html='<h1>Synthetic location widget</h1><script>window.lookup='+json.dumps(json.loads(read.post_data))+';window.save='+json.dumps(data)+''';
-window.post = data => fetch('/api/non-user-graphql', {method:'POST',body:JSON.stringify(data)}).then(r=>r.json()).catch(()=>null);
+for(const [command,payload] of Object.entries({lookup,save})){
+ document.addEventListener(command,async ()=>{
+  await fetch('/api/non-user-graphql',{method:'POST',body:JSON.stringify(payload)}).catch(()=>null);
+  document.documentElement.dataset.completed=command;
+ });
+}
 </script>'''
     with Browser(store) as b:
         b.current_host='jobs.ashbyhq.com';b.ashby_draft=d
@@ -1453,11 +1465,13 @@ window.post = data => fetch('/api/non-user-graphql', {method:'POST',body:JSON.st
             else:b._route(Route(route))
         b.page.route('**/*',serve)
         b.page.goto(d.job['url'])
-        b.page.evaluate('() => post(lookup)')
+        b.page.evaluate("document.dispatchEvent(new Event('lookup'))")
+        b.page.locator('html[data-completed=lookup]').wait_for()
         b.page.wait_for_timeout(100)
         assert d.locations
         d.enable(b,proof['answers'],proof)
-        b.page.evaluate('() => post(save)')
+        b.page.evaluate("document.dispatchEvent(new Event('save'))")
+        b.page.locator('html[data-completed=save]').wait_for()
         b.page.wait_for_timeout(100)
         assert len(writes)==(mode!='unverified_id')
         assert d.complete is (mode=='saved')

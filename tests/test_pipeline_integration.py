@@ -201,7 +201,7 @@ class Posting:
                 +
                 " if(platform==='greenhouse'){location.assign(ghLoader['routes/$url_token_.jobs_.$job_post_id'].confirmationPath);return;}\n"
                 f" document.body.innerHTML={json.dumps(RECEIPT)};\n"
-                "};document.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();\n"
+                "};document.addEventListener('fixture-complete',()=>window.fixtureComplete(document.querySelector('form')));document.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();\n"
                 " if(outcome==='challenge_receipt_read'){document.body.insertAdjacentHTML('beforeend','<iframe id=\"fixture-challenge\" src=\"about:blank#bframe\" style=\"width:300px;height:100px\"></iframe>');return;}\n"
                 " await window.fixtureComplete(e.target);});</script></body></html>")
 
@@ -684,7 +684,7 @@ def test_challenge_completion_keeps_native_accepted_outcome_after_pause_without_
                 if prompt=='email':
                     assert browser.page.locator('#fixture-challenge').input_value()==''
                     browser.page.locator('#fixture-challenge').evaluate('e=>e.remove()')
-                browser.page.evaluate('() => window.fixtureComplete(document.querySelector("form"))')
+                browser.page.evaluate("() => document.dispatchEvent(new Event('fixture-complete'))")
         if kind in {'ashby_submission_response','native_submission_response'} and detail.get('acknowledged') and not paused:
             paused.append(True)
             store.update_settings({'live_enabled':False})

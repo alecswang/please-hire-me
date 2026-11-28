@@ -14,7 +14,7 @@ def diagnose(store, verify=False, *, checks=None):
                   'detail': f"{checks['platform']} · {checks['architecture']} · Python {checks['python']}",
                   'action': '' if checks['supported_platform'] else 'Use macOS or Linux. On Windows, use WSL2.'})
     channel = store.settings()['browser_channel']
-    command = 'Install system Chromium.' if channel == 'system-chromium' else 'Install Google Chrome.' if channel == 'chrome' else 'Run: .venv/bin/python -m playwright install chromium'
+    command = 'Install system Chromium.' if channel == 'system-chromium' else 'Install Google Chrome.' if channel == 'chrome' else 'Run: .venv/bin/python -m patchright install chromium'
     items.append({'name': 'Application browser', 'ready': checks['browser_ready'],
                   'detail': channel, 'action': '' if checks['browser_ready'] else command})
     provider = checks['provider']

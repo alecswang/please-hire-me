@@ -12,7 +12,7 @@ def ats(request):
     if getattr(request,'param',None)=='local-file-replacement':
         html=html.replace(b'</body>',b'''<script>
           document.querySelector('input[type=file]').addEventListener('change', event => {
-            window.fileSelections=(window.fileSelections||0)+1;
+            document.documentElement.dataset.fileSelections=(Number(document.documentElement.dataset.fileSelections||0))+1;
             event.target.remove();
           });
         </script></body>''')
@@ -168,7 +168,7 @@ def test_preparation_keeps_selected_pdf_local_without_mutating_the_upload_widget
     job=local_job(store,ats)
     with Browser(store,test_url=ats[0]) as browser:
         assert browser.apply(job,live=False)=='prepared'
-        assert browser.page.evaluate('window.fileSelections||0')==0
+        assert browser.page.evaluate('Number(document.documentElement.dataset.fileSelections||0)')==0
         assert browser.page.locator('input[type=file]').evaluate('(e)=>e.files.length')==0
     package=json.loads(store.db.execute('SELECT package FROM applications WHERE job_id=?',(job['id'],)).fetchone()[0])
     assert package['documents'][0]['hash']==store.db.execute("SELECT hash FROM documents WHERE kind='resume'").fetchone()[0]

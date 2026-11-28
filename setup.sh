@@ -22,7 +22,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --no-deps -e .
 .venv/bin/python -m pip check
 if [[ "${HIREME_PI:-0}" != "1" ]]; then
-  .venv/bin/python -m playwright install chromium
+  .venv/bin/python -m patchright install chromium
 elif [[ "$install_only" == false ]]; then
   .venv/bin/python -m hireme pi configure
 fi

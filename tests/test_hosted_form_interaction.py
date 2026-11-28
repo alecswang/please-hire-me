@@ -35,13 +35,13 @@ def test_dedicated_profile_persists_cookie_and_local_storage_across_launches(sto
 
 def test_paced_keyboard_replaces_parser_text_and_preserves_multiline_unicode(store):
     with Browser(store) as browser:
-        open_fixture(browser, '<textarea>Parser prefill</textarea><script>window.keys=[];'
-                     'document.onkeydown=e=>keys.push([e.key,performance.now()])</script>')
+        open_fixture(browser, '<textarea>Parser prefill</textarea><script>const keys=[];'
+                     'document.onkeydown=e=>{keys.push([e.key,performance.now()]);document.documentElement.dataset.keys=JSON.stringify(keys)}</script>')
         field = browser.page.locator('textarea')
         value = 'Résumé\nBuild 東京'
         enter_text(browser, field, value)
         assert field.input_value() == value
-        keys = browser.page.evaluate('keys')
+        keys = browser.page.evaluate('JSON.parse(document.documentElement.dataset.keys)')
         assert len(keys) >= 8 and keys[-1][1] - keys[0][1] >= 150
 
 

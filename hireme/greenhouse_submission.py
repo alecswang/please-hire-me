@@ -401,7 +401,7 @@ class GreenhouseSubmission:
         from .answers import validate_package
         validate_package(self.store, job, self.package)
         state = browser.page.evaluate("""() => ({loaders:window.__remixContext?.state?.loaderData,
-            timezone:Intl.DateTimeFormat().resolvedOptions().timeZone, url:location.href})""")
+            timezone:Intl.DateTimeFormat().resolvedOptions().timeZone, url:location.href})""", isolated_context=False)
         if not isinstance(state, dict) or not isinstance(state.get('loaders'), dict):
             _unsupported()
         identity = _page_identity(state.get('url'))

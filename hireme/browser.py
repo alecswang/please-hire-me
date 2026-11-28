@@ -1797,9 +1797,11 @@ class Browser:
             if (self.current_host in {'jobs.lever.co','jobs.eu.lever.co'} or self.test_url) and self.page.locator('input#hcaptchaResponseInput[name="h-captcha-response"]').count():
                 # A blocked or unavailable SDK leaves Lever's type=button inert.
                 # This is a preflight failure, not an uncertain employer attempt.
-                from patchright.sync_api import TimeoutError as VerificationTimeout
-                try:self.page.wait_for_function("()=>typeof window.hcaptcha?.execute==='function'",timeout=LEVER_VERIFICATION_TIMEOUT)
-                except VerificationTimeout:raise Blocked('posting_fetch_failed','Employer verification client did not load; no final submission was attempted') from None
+                deadline=time.monotonic()+LEVER_VERIFICATION_TIMEOUT/1000
+                while not self.page.evaluate("()=>typeof window.hcaptcha?.execute==='function'",isolated_context=False):
+                    if time.monotonic()>=deadline:
+                        raise Blocked('posting_fetch_failed','Employer verification client did not load; no final submission was attempted')
+                    self.page.wait_for_timeout(100)
             # The committed intent is immediately before the only final click.
             self._guard(job)
             self._verify(answers,documents,fields)

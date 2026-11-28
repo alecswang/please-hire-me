@@ -46,7 +46,7 @@ cd ~/please-hire-me
 
 Check that `userspace_bits` is 64, `chromium_launches` and `systemd_user_available` are true, and setup is complete. The Chromium check opens a temporary headless session with a local test page. If the user manager is unavailable, run setup from a login session on the Pi under the account that will own the service.
 
-If system Chromium repeatedly fails to launch, you can install Playwright's browser with `.venv/bin/python -m playwright install chromium` and choose **Bundled Chromium** under **Browser** in Preferences. Check that the selected browser can prepare a draft while submissions are paused. Pi preflight continues to report the state of system Chromium.
+If system Chromium repeatedly fails to launch, you can install Playwright's browser with `.venv/bin/python -m patchright install chromium` and choose **Bundled Chromium** under **Browser** in Preferences. Check that the selected browser can prepare a draft while submissions are paused. Pi preflight continues to report the state of system Chromium.
 
 ```bash
 .venv/bin/python -m hireme pi install
