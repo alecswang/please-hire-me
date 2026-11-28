@@ -14,8 +14,10 @@ def test_human_wait_requires_a_bounded_integer(seconds):
     with pytest.raises(ValueError):validate_settings({'human_verification_wait_seconds':seconds})
 
 
-def test_human_wait_is_off_by_default_and_requires_a_visible_browser():
-    assert validate_settings({})['human_verification_wait_seconds']==0
+def test_human_wait_defaults_to_five_minutes_in_visible_chrome():
+    defaults=validate_settings({})
+    assert defaults['human_verification_wait_seconds']==300
+    assert defaults['browser_channel']=='chrome' and defaults['headless'] is False
     assert validate_settings({'headless':False,'human_verification_wait_seconds':600})['human_verification_wait_seconds']==600
     with pytest.raises(ValueError,match='background'):
         validate_settings({'headless':True,'human_verification_wait_seconds':60})
@@ -149,3 +151,33 @@ def test_only_live_undispatched_lever_controller_can_prove_no_submission(store,u
     assert b._close_undispatched_lever_submit() is expected
     assert (grant.boundary.deadline==0) is expected
     assert bool(store.db.execute("SELECT 1 FROM events WHERE kind='native_submission_not_dispatched'").fetchone()) is expected
+
+
+@pytest.mark.parametrize('change',[None,'used','response_seen','request_signature','aid','job','not_attempted'])
+def test_ashby_closes_only_the_current_undispatched_grant(store,job,change):
+    from types import SimpleNamespace
+    from hireme.ashby_submission import AshbySubmission
+    from hireme.browser import Browser
+    from hireme.util import application_identity
+    url='https://jobs.ashbyhq.com/acme/abcdef12-1111-4111-8111-111111111111'
+    job={**job,'url':url}
+    browser=Browser(store)
+    browser.aid='fixture-ashby-proof'
+    browser.current_host='jobs.ashbyhq.com'
+    browser.attempted=change!='not_attempted'
+    grant=object.__new__(AshbySubmission)
+    grant.aid='other' if change=='aid' else browser.aid
+    grant.draft=SimpleNamespace(job={**job,'url':url+'/application'} if change=='job' else job)
+    grant.used=change=='used'
+    grant.response_seen=change=='response_seen'
+    grant.request_signature=('sent',) if change=='request_signature' else None
+    grant.write_deadline=100
+    browser.ashby_submission=grant
+    assert browser._close_undispatched_submit(job) is None
+    result=browser._close_undispatched_submit(job,ashby_captcha=True)
+    event=store.db.execute("SELECT detail FROM events WHERE kind='native_submission_not_dispatched'").fetchone()
+    if change is None:
+        assert result=='Ashby' and grant.write_deadline==0
+        assert json.loads(event['detail'])['posting_identity']==list(application_identity(url))
+    else:
+        assert result is None and grant.write_deadline==100 and event is None

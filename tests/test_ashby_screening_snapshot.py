@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from hireme.ashby_guard import check, screening_snapshot
-from hireme.job_holds import hold, ready
+from hireme.job_holds import annotate, hold, ready
 from hireme.util import Blocked, digest
 from tests.test_ashby_alias_guard import marker, posting
 
@@ -44,6 +44,58 @@ def test_snapshot_keeps_malformed_exact_ids_and_ignores_acknowledged_steps(store
     assert not snapshot.blocks(other) and not snapshot.blocks(completed)
 
 
+def test_manual_application_blocks_ashby_aliases_and_preserves_the_original_draft_hold(store, job):
+    original = posting(store, job)
+    alias = posting(store, job, 'renamed', suffix='/application')
+    marker(store, original, state='unknown')
+    assert screening_snapshot(store).reason(alias) == 'ashby_draft_uncertain'
+
+    store.decide_job(original['id'], 'manually_applied')
+    snapshot = screening_snapshot(store)
+    assert snapshot.reason(alias) == 'already_applied_alias'
+    assert not ready(store, alias, ashby_snapshot=snapshot)
+    displayed_alias = annotate(store, [{**alias, 'status': 'discovered'}], ashby_snapshot=snapshot)[0]
+    assert displayed_alias['status_label'] == 'Already applied'
+    assert displayed_alias['hold']['reason'] == 'already_applied_alias'
+    from hireme.ledger import search_jobs
+    assert alias['id'] in {entry['id'] for entry in search_jobs(store, status='confirmed')['jobs']}
+    with pytest.raises(Blocked, match='ashby_draft_uncertain'):
+        check(store, original['id'])
+
+    store.decide_job(original['id'], 'undo')
+    assert screening_snapshot(store).reason(alias) == 'ashby_draft_uncertain'
+
+
+def test_screening_receipts_do_not_scan_unrelated_jobs(store, job):
+    archived_posting = posting(store, job)
+    manual_posting = posting(store, job, identifier='22222222-2222-4222-8222-222222222222')
+    store.db.execute(
+        """INSERT INTO archived_applications
+           (id, job_id, company_key, state, package, hash, created, updated, origin)
+           VALUES (?, ?, 'acme', 'confirmed', '{}', 'fixture', '2026', '2026', 'fixture')""",
+        ('archived-receipt', archived_posting['id']),
+    )
+    store.decide_job(manual_posting['id'], 'manually_applied')
+
+    def measure():
+        ticks = []
+        store.db.set_progress_handler(lambda: ticks.append(None) or 0, 100)
+        try:
+            result = screening_snapshot(store)
+        finally:
+            store.db.set_progress_handler(None, 0)
+        assert result.reason(archived_posting) == result.reason(manual_posting) == 'already_applied_alias'
+        return len(ticks)
+
+    initial_work = measure()
+    store.db.executemany(
+        """INSERT INTO jobs (id, company, company_key, title, url, host, source, payload, first_seen, updated)
+           VALUES (?, 'Synthetic', 'synthetic', 'Software Engineer', ?, 'jobs.ashbyhq.com', 'test', '{}', '2026', '2026')""",
+        [(f'unrelated-{i}', f'https://jobs.ashbyhq.com/synthetic/unrelated-{i}') for i in range(5_000)],
+    )
+    assert measure() <= initial_work + 5
+
+
 def test_dashboard_hold_annotations_bound_alias_scans_and_refresh_per_request(store,job):
     from hireme.job_holds import annotate
     original=posting(store,job);marker(store,original)
@@ -67,10 +119,10 @@ def test_worker_uses_one_screening_snapshot_per_transaction_batch(store,job,monk
         store.upsert_job({**job,'id':digest(url),'url':url,'company':f'Synthetic {number}'})
     seen=[]
     real_ready=worker.ready
-    def observe(selected_store,selected_job,at=None,ashby_snapshot=None):
+    def observe(selected_store,selected_job,at=None,ashby_snapshot=None,*,selected_live=False):
         assert selected_store.db.in_transaction and ashby_snapshot is not None
         seen.append(ashby_snapshot)
-        return real_ready(selected_store,selected_job,at=at,ashby_snapshot=ashby_snapshot)
+        return real_ready(selected_store,selected_job,at=at,ashby_snapshot=ashby_snapshot,selected_live=selected_live)
     monkeypatch.setattr(worker,'ready',observe)
     monkeypatch.setattr(worker,'eligible',lambda *args:(1,{}))
     worker.cycle(store,Path('.'),discover=False,live=False,limit=0)

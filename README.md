@@ -28,7 +28,7 @@ cd please-hire-me
 ./setup.sh
 ```
 
-Setup installs pinned dependencies and Chromium, starts the dashboard, and opens your browser when available. Use the printed dashboard URL, including its token. Keep the terminal open; **Ctrl+C** stops the dashboard. If Linux browser libraries are missing, install them with `.venv/bin/python -m playwright install-deps chromium` using an account allowed to install OS packages.
+New desktop profiles use installed Google Chrome in a visible window. To use the bundled Chromium instead, select it in Preferences. Setup installs pinned dependencies and Chromium, starts the dashboard, and opens your browser when available. Use the printed dashboard URL, including its token. Keep the terminal open; **Ctrl+C** stops the dashboard. If Linux browser libraries are missing, install them with `.venv/bin/python -m playwright install-deps chromium` using an account allowed to install OS packages.
 
 To start it again after installation:
 
@@ -144,7 +144,7 @@ Use **Past applications from email** to scan an employer or build a broader hist
 - Submission budgets, durable intents and local locks limit work and preserve uncertain outcomes across restarts.
 - Login walls, CAPTCHA, unknown questions, unsupported controls and ambiguous receipts need manual review. Discovering an ATS posting does not establish support for its application form.
 - Saved Handshake and Work at a Startup listings can use **Find employer application** in job details to inspect an explicit external ATS link, including while submissions are paused. A matching employer requisition is queued for a later batch; routing does not record a submission. Enabled platform applications can also use the adaptive browser when confirmed answers, account identity and exact documents can be verified. Fixed native transports remain independently gated.
-- An optional visible-browser wait lets you complete a post-click challenge on compatible Ashby forms within the existing attempt. It starts disabled and is capped at 600 seconds. The worker does not solve the challenge or retry an uncertain application.
+- On supported Ashby and Lever forms, the worker rings the terminal bell and waits for you to complete a visible verification challenge or email-code prompt. New desktop profiles default to five minutes. Preferences accepts 0 to disable waiting or up to 600 seconds. The dedicated browser profile lives in the private data directory under `browser/`.
 - Optional Gmail handles recognized Greenhouse verification codes, batch reports and recruiting-feedback suggestions. Review matching acknowledgements, assessments, interviews, rejections and offers against an exact application attempt. Inbox text stays out of models, and reviewed feedback never changes submission status or authorizes a retry.
 - Opt-in Gmail history checks find past applications made outside this app. Exact posting or company/role matches hold duplicate applications before the browser opens; company-only mail can be linked to an exact saved role after review. The first scan includes archived mail, Spam and Trash without a date cutoff.
 - **Answers & evidence** joins an attempt's posting identity, exact document references, submission outcome, reviewed recruiting feedback and next action. Export its private JSON record or download the original recorded PDFs. New attempts capture posting identity; older records clearly label unavailable historical context.

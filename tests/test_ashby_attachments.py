@@ -57,9 +57,9 @@ def wire(request, data):
     return request.url, request.method, hashlib.sha256(request.post_data.encode()).hexdigest()
 
 
-def create(browser, document):
+def create(browser, document, **variables):
     req, data, key = operation(CREATE, filename=document['filename'], contentType='application/pdf',
-                               contentLength=len(browser.upload_payloads[document['hash']]))
+                               contentLength=len(browser.upload_payloads[document['hash']]), **variables)
     assert grant_attachment(browser, req, data, key)
     result = {'data': {'fileUploadHandle': {'handle': 'native-handle', 'url': 'https://' + HOST + '/',
                'fields': json.dumps({'key': 'native-storage-key', 'policy': 'native-policy', 'x-amz-signature': 'signature'})}}}
@@ -75,8 +75,8 @@ def multipart(document, blob=b'', *, key='native-storage-key', extra=None):
     return result + b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="' + document['filename'].encode() + b'"\r\nContent-Type: application/pdf\r\n\r\n' + blob + b'\r\n--boundary--\r\n'
 
 
-def uploaded(browser, document):
-    create(browser, document)
+def uploaded(browser, document, **variables):
+    create(browser, document, **variables)
     raw = multipart(document)
     req = SimpleNamespace(url='https://' + HOST + '/', method='POST', post_data_buffer=raw,
                           headers={'content-type': 'multipart/form-data; boundary=boundary'})
@@ -96,10 +96,11 @@ def attachment_response(req, form, document):
     return SimpleNamespace(request=req, status=200, json=lambda: {'data': {'setFormValueToFile': value}}), value
 
 
-def test_one_exact_native_upload_and_attachment_acknowledge_the_approved_field(store, job, package):
+@pytest.mark.parametrize('tenant', ['acme', 'Acme'])
+def test_one_exact_native_upload_and_attachment_acknowledge_the_approved_field(store, job, package, tenant):
     browser, package, document, form = setup(store, job, package)
-    uploaded(browser, document)
-    req, data, key = operation(ATTACH)
+    uploaded(browser, document, organizationHostedJobsPageName=tenant)
+    req, data, key = operation(ATTACH, organizationHostedJobsPageName=tenant)
     assert grant_attachment(browser, req, data, key)
     assert not grant_attachment(browser, req, data, key)
     assert not attached(browser, document)
@@ -188,7 +189,7 @@ def test_a_later_official_form_change_revokes_the_attachment_ack(store, job, pac
         browser.ashby_draft.attachment_check()
 
 
-@pytest.mark.parametrize('change', ['extra_mutation', 'other_context', 'other_hash', 'other_size'])
+@pytest.mark.parametrize('change', ['extra_mutation', 'other_context', 'other_hash', 'other_size', 'other_tenant'])
 def test_handle_creation_requires_exact_reviewed_query_and_approved_document(store, job, package, change):
     browser, _, document, _ = setup(store, job, package)
     req, data, key = operation(CREATE, filename=document['filename'], contentType='application/pdf',
@@ -196,6 +197,7 @@ def test_handle_creation_requires_exact_reviewed_query_and_approved_document(sto
     if change == 'extra_mutation': data['query'] += '\nmutation Other { deleteApplication }'
     elif change == 'other_context': data['variables']['fileUploadContext'] = 'CandidateFiles'
     elif change == 'other_hash': data['variables']['filename'] = 'unapproved.pdf'
+    elif change == 'other_tenant': data['variables']['organizationHostedJobsPageName'] = 'Acme-Other'
     else: data['variables']['contentLength'] += 1
     key = wire(req, data)
     assert not grant_attachment(browser, req, data, key)

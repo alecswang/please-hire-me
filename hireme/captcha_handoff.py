@@ -76,7 +76,7 @@ def request(store, data):
 
 
 class Handoff:
-    def __init__(self,browser,expires):
+    def __init__(self,browser,expires,job=None):
         self.browser=browser;self.store=browser.store;self.identity=uuid.uuid4().hex;self.last_frame=0
         try:
             self.store.db.execute('INSERT INTO captcha_handoffs VALUES(?,?,?,?,?,?,?,?,?)',
@@ -84,7 +84,10 @@ class Handoff:
         except sqlite3.IntegrityError:
             raise Blocked('captcha_blocked','A challenge handoff already ended for this attempt; it cannot be reopened') from None
         from .backup_agent import _notify
-        try:_notify()
+        job=job or {}
+        minutes=max(1,round((expires-time.time())/60))
+        employer=' '.join(str(job.get('company') or 'An employer').split())[:80]
+        try:_notify(f'{employer}: a CAPTCHA is waiting in the worker browser. Solve it within {minutes} min or the posting is held.',sound=True)
         except Exception:pass
 
     def pump(self,grant):
@@ -117,7 +120,7 @@ class Handoff:
             if row['command']:raise Blocked('captcha_blocked','The challenge changed before the interaction')
             return
         frame=visible[0]
-        from playwright.sync_api import Error as BrowserError
+        from patchright.sync_api import Error as BrowserError
         if row['command']:
             # Clear first. A crash after the click can never replay it.
             self.store.db.execute("UPDATE captcha_handoffs SET command='' WHERE id=?",(self.identity,))

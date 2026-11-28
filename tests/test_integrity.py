@@ -1,18 +1,44 @@
 import json
 import multiprocessing
 import os
+import sqlite3
 import pytest
 from hireme.answers import resolve,validate_package
 from hireme.policy import eligible
 from hireme.util import Blocked,canonical_url,digest,safe_document
 from hireme.store import Store,worker_lock
-from hireme.config import validate_settings,validate_fact
+from hireme.config import read_settings,validate_settings,validate_fact
 
 
 @pytest.mark.parametrize('timezone', ['Not/An_IANA_Zone', '', '/etc/localtime', None])
 def test_invalid_time_zone_is_reported_as_a_settings_error(timezone):
     with pytest.raises(ValueError,match='valid IANA time zone'):
         validate_settings({'timezone':timezone})
+
+
+def test_settings_reads_observe_committed_updates_and_isolate_mutable_values(store):
+    store.update_settings({'locations': ['Berkeley'], 'allowed_application_ats': ['ashby']})
+    saved = read_settings(store.db)
+    saved['locations'].append('Injected city')
+    saved['allowed_application_ats'].append('lever')
+    assert read_settings(store.db)['locations'] == ['Berkeley']
+    assert read_settings(store.db)['allowed_application_ats'] == ['ashby']
+
+    with sqlite3.connect(store.path) as writer:
+        writer.execute("UPDATE config SET value=json_set(value,'$.locations',json('[\"San Francisco\"]')) WHERE id=1")
+        writer.execute("UPDATE settings_extension SET value=json_set(value,'$.allowed_application_ats',json('[\"greenhouse\"]')) WHERE id=1")
+
+    updated = read_settings(store.db)
+    assert updated['locations'] == ['San Francisco']
+    assert updated['allowed_application_ats'] == ['greenhouse']
+
+
+def test_read_settings_supports_ledger_without_extension_table():
+    with sqlite3.connect(':memory:') as ledger:
+        ledger.execute('CREATE TABLE config (id INTEGER PRIMARY KEY, value TEXT)')
+        ledger.execute('INSERT INTO config VALUES (1, ?)', (json.dumps({'min_hourly_usd': 25}),))
+        assert read_settings(ledger)['min_hourly_usd'] == 25
+        assert read_settings(ledger)['allowed_application_ats'] == []
 
 
 def test_retry_requires_reconciled_no_submission_and_preserves_attempt(store,job,package):

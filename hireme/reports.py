@@ -138,9 +138,10 @@ def queue_report(store, run_id):
     email = owner_email(store)
     from .presentation import REASON_GUIDANCE, WAIT_REASONS
     waiting = 'Waiting for a company or daily limit — no action needed'
+    closed = 'Closed postings — no action needed'
     groups = {'Applied successfully — employer-confirmed': [], 'Blocked — review or apply manually': [], 'Other outcomes — review before retrying': [],
               'Not submitted — review the saved result': [], 'Prepared locally — nothing submitted': [],
-              waiting: [], 'Waiting for the model allowance — retried automatically': []}
+              waiting: [], 'Waiting for the model allowance — retried automatically': [], closed: []}
     terminal={};entries={heading:[] for heading in groups}
     for e in store.db.execute("SELECT subject,detail FROM events WHERE kind='application_finished' AND timestamp>=? ORDER BY seq", (run['started'],)):
         detail = json.loads(e['detail'])
@@ -172,17 +173,19 @@ def queue_report(store, run_id):
     for job_id,detail in terminal.items():
         job = store.db.execute('SELECT company,title,url FROM jobs WHERE id=?', (job_id,)).fetchone()
         if job:
+            expired = detail['outcome'] == 'blocked' and detail.get('reason') == 'expired_posting'
             manual_questions=job_id in outstanding or store.db.execute("SELECT 1 FROM questions WHERE job_id=? AND resolved=0 AND reason!='model_budget_exhausted' LIMIT 1",(job_id,)).fetchone()
             receipt=_receipt(store,job_id,run['started']) if detail['outcome']=='confirmed' else ''
             group = ('Applied successfully — employer-confirmed' if detail['outcome'] == 'confirmed' and receipt else
                      'Other outcomes — review before retrying' if detail['outcome']=='confirmed' else
                      'Prepared locally — nothing submitted' if detail['outcome']=='prepared' else
                      'Not submitted — review the saved result' if detail['outcome']=='not_submitted' else
+                     closed if expired else
                      waiting if detail.get('reason') in WAIT_REASONS else
                      'Waiting for the model allowance — retried automatically' if detail.get('reason') == 'model_budget_exhausted' and not manual_questions else
                      'Blocked — review or apply manually' if detail['outcome'] == 'blocked' else
                      'Other outcomes — review before retrying')
-            questions = _questions(store, job_id)
+            questions = [] if expired else _questions(store, job_id)
             reason = REASON_GUIDANCE.get(detail.get('reason'), (detail.get('reason'),))[0]
             missing_receipt = detail['outcome']=='confirmed' and not receipt
             outcome = 'Confirmation could not be verified' if missing_receipt else detail['outcome']
@@ -233,8 +236,12 @@ def queue_report(store, run_id):
     attention_signature=digest({'manual':[(key,item['dependency']) for key,item in sorted(outstanding.items())],
         'uncertain':[(key,item['state'],item['updated']) for key,item in sorted(held_outcomes.items())],'recruiting':recruiting})
     paused = run['status'] == 'paused' and detail.get('attempts') == 0
+    uncertainty_pause = (run['status'] == 'blocked'
+                         and str(detail.get('reason')).partition(':')[0] == 'uncertain_outcome_stop')
     control_notice = ('Applications are paused. This schedule made no application attempts. '
                       'Earlier unresolved items are labeled separately.' if paused else
+                      'Automatic submissions paused after an unverified outcome. Check the employer result before retrying.'
+                      if uncertainty_pause else
                       'Preparation mode: this batch could only prepare drafts; no applications were submitted.'
                       if detail.get('mode') == 'prepare' else '')
     if control_notice:notices = [control_notice, *notices]
@@ -245,6 +252,13 @@ def queue_report(store, run_id):
               f"eligible after screening: {recorded_count('eligible')}; "
               f"browser attempts: {recorded_count('attempts')}; pre-application holds: {len(screening)}. "
               "Eligible roles may include older postings; attempts are not completed applications.")
+    if detail.get('detail_reads') is not None:
+        activity+=f" Employer postings checked for details: {recorded_count('detail_reads')}."
+    skips=detail.get('screening_skips',{})
+    if skips:
+        ranked_skips=sorted(skips.items(),key=lambda item:(-item[1],item[0]))[:5]
+        activity+=' Screening skips: '+', '.join(f"{count} {REASON_GUIDANCE.get(reason,(reason.replace('_',' '),))[0].lower()}"
+                                                  for reason,count in ranked_skips)+'.'
     backlog=(f"Earlier unresolved items (not new failures): {len(set(outstanding)-current_jobs)} human interventions; "
              f"{len(set(held_outcomes)-current_jobs)} unconfirmed submissions. "
              "Overall attention totals include existing unresolved work.")
@@ -290,7 +304,8 @@ def queue_report(store, run_id):
     if idle and attention and not already_reported:idle=False
     state='suppressed' if idle else 'pending' if enabled else 'disabled'
     with store.transaction():
-        subject = ("Applications paused — earlier items need review" if paused else
+        subject = ("Applications paused — verify the latest submission" if uncertainty_pause else
+                   "Applications paused — earlier items need review" if paused else
                    "Draft preparation update" if detail.get('mode') == 'prepare' else
                    f"Application update: {run['submitted']} confirmed"
                    + ("; 0 attempted" if detail.get('attempts') == 0 else "")

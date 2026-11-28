@@ -1,6 +1,6 @@
 """Repeated question wording must not redirect an approved answer to another card."""
 import pytest
-from playwright.sync_api import sync_playwright
+from patchright.sync_api import sync_playwright
 from hireme.browser import Browser
 from hireme.util import Blocked
 

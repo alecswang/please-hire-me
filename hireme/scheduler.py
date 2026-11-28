@@ -17,6 +17,29 @@ LABEL='com.pleasehireme.worker.v3'
 SYSTEMD_TIMEOUT_DROPIN=Path('/usr/lib/systemd/user/service.d/10-timeout-abort.conf')
 
 
+def stable_runtime(executable=None, repo=None):
+    """Prefer the deployment's `runtime` link over the snapshot it points at.
+
+    Runtimes are installed as `<base>/runtimes/<snapshot>` with `<base>/runtime`
+    linking to the active one. A schedule that names the link follows the next
+    deployment; one that names the resolved snapshot silently keeps running (or
+    stops running) old code after the link moves.
+    """
+    executable=Path(executable or sys.executable)
+    venv=executable.parent.parent
+    link=venv.parent.parent/'runtime'
+    try:
+        if venv.parent.name!='runtimes' or not link.is_symlink() or link.resolve()!=venv.resolve():
+            return str(executable),repo
+        stable_repo=repo
+        if repo is not None:
+            try:stable_repo=link/Path(repo).resolve().relative_to(venv.resolve())
+            except ValueError:pass
+        return str(link/executable.relative_to(venv)),stable_repo
+    except OSError:
+        return str(executable),repo
+
+
 def _launchd_arguments(output):
     blocks=re.findall(r'^\s*arguments = \{\s*\n(.*?)^\s*\}',output,re.MULTILINE|re.DOTALL)
     return [line.strip() for line in blocks[0].splitlines()] if len(blocks)==1 else None
@@ -168,8 +191,9 @@ def install(store,repo):
         path=directory/(LABEL+'.plist')
         if path.is_symlink():raise ValueError('Unsafe LaunchAgent path')
         logs=private_dir(store.root/'logs')
-        payload={'Label':LABEL,'ProgramArguments':[sys.executable,'-m','hireme','--data-dir',str(store.root.resolve()),'run'],
-          'WorkingDirectory':str(repo.resolve()),'RunAtLoad':False,
+        python,working=stable_runtime(sys.executable,repo.resolve())
+        payload={'Label':LABEL,'ProgramArguments':[python,'-m','hireme','--data-dir',str(store.root.resolve()),'run'],
+          'WorkingDirectory':str(working),'RunAtLoad':False,
           'StandardOutPath':str(logs/'worker.out.log'),'StandardErrorPath':str(logs/'worker.err.log'),
           'EnvironmentVariables':{'PATH':os.environ.get('PATH','/usr/local/bin:/usr/bin:/bin'),
               **{k:os.environ[k] for k in ('CLAUDE_CONFIG_DIR','CODEX_HOME','XDG_CONFIG_HOME') if os.environ.get(k)}}}

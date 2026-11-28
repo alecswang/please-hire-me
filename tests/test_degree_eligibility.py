@@ -232,3 +232,15 @@ def test_explicit_graduate_program_enrollment_requires_confirmed_graduate_study(
 def test_graduate_program_alternatives_and_preferences_do_not_require_graduate_study(store,job,text):
     store.put_facts({'degree':'B.S.'})
     assert eligible({**job,'description':text+' Build Python software.'},store.settings(),store.facts())[0]>0
+
+
+def test_ideal_candidate_list_does_not_require_a_doctorate():
+    from hireme.policy import check_degree
+
+    job = {
+        'title': 'Problem Design Engineer',
+        'description': 'Ideal candidates:\n\nPhD students in CS or related fields\n\n'
+                       'Open source contributors\n\nUndergrads with at least one year of CS\n\n'
+                       'Requirements\n\n1+ years of software engineering experience',
+    }
+    check_degree(job, {'degree': {'value': 'B.S.'}})

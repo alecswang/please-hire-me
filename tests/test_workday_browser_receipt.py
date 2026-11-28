@@ -29,6 +29,14 @@ def test_workday_receipt_requires_the_exact_received_external_application(change
     assert not received_record(JOB,REMOTE,data)
 
 
+def test_workday_candidate_home_in_process_is_a_received_record():
+    data=record()
+    data['application']['status']='In Process'
+    assert received_record(JOB,REMOTE,data)
+    data['application']['dateApplied']=None
+    assert not received_record(JOB,REMOTE,data)
+
+
 def agent_and_operation(store,monkeypatch):
     calls=[];owner_checks=[]
     def evaluate(script,url):
@@ -49,6 +57,24 @@ def test_opaque_final_ack_can_use_a_fresh_owner_bound_received_record(store,monk
     assert calls==[f'https://{HOST}/wday/calypso/cxs/candidatehome/synthetic/External/application/{REMOTE}/config']
     assert not verify_submission(agent,operation) and len(calls)==1
     assert store.db.execute("SELECT count(*) FROM events WHERE kind='browser_submission_readback_verified'").fetchone()[0]==1
+
+
+def test_readback_rechecks_delayed_portal_state_without_replaying_finalizer(store,monkeypatch):
+    agent,operation,calls,_=agent_and_operation(store,monkeypatch)
+    actual=agent.page.evaluate
+    clock=[100]
+    monkeypatch.setattr('hireme.workday_browser_receipt.time.monotonic',lambda:clock[0])
+    def delayed(script,url):
+        result=actual(script,url)
+        if len(calls)==1:
+            result['body']['application']['draft']=True
+        return result
+    agent.page.evaluate=delayed
+    assert not verify_submission(agent,operation)
+    assert not verify_submission(agent,operation) and len(calls)==1
+    clock[0]+=2
+    assert verify_submission(agent,operation) and len(calls)==2
+    assert len(operation.requests)==1
 
 
 @pytest.mark.parametrize('condition',[

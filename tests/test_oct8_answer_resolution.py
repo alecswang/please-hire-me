@@ -236,10 +236,10 @@ def test_unanswered_survey_decline_does_not_depend_on_model_availability(store,j
 
 @pytest.mark.parametrize('label,key,value',[('Pronoun*','pronouns','He/Him'),
                                           ('Protected veteran status','veteran','I am not a protected veteran')])
-def test_survey_opt_out_keeps_supplied_facts_for_model_matched_labels(store,job,label,key,value):
+def test_survey_opt_out_keeps_supplied_facts_for_recognized_labels(store,job,label,key,value):
     store.put_facts({'decline_unanswered_demographics':'Yes',key:value})
     class Model:
-        def match_field(self,*args):return {'fact_key':key,'template_id':None}
+        def match_field(self,*args):pytest.fail('A recognized survey answer should not require a model')
     answer=resolve(store,job['host'],field(label,'combobox',[value,"I don't wish to answer"]),Model(),job)
     assert answer['value']==value and answer['provenance']['fact_key']==key
 
@@ -250,6 +250,61 @@ def test_survey_opt_out_keeps_supplied_facts_for_model_matched_labels(store,job,
 def test_demographic_decline_uses_only_an_exact_opt_out_choice(store,job,label,decline):
     store.put_facts({'decline_unanswered_demographics':'Yes'})
     assert resolve(store,job['host'],field(label,'radio',['Yes','No',decline]),context=job)['value']==decline
+
+
+def test_current_legal_us_work_authorization_uses_confirmed_fact(store,job):
+    store.put_facts({'work_authorized_us':'Yes'})
+    question=field('Do you currently have legal US work authorization?*','combobox',['Yes','No'])
+    assert resolve(store,job['host'],question,context=job)['provenance']['fact_key']=='work_authorized_us'
+    with pytest.raises(Blocked):
+        resolve(store,job['host'],{**question,'label':'Do you currently have legal Canadian work authorization?*'},context=job)
+
+
+@pytest.mark.parametrize('label',['Transgender identity*','LGBTQIA+ identity*'])
+def test_identity_survey_is_protected_and_uses_the_confirmed_opt_out(store,job,label):
+    from hireme.field_context import protected_from_model
+    question=field(label,'combobox',['Yes','No',"I don't wish to answer"])
+    store.put_facts({'gender':'Male'})
+    assert protected_from_model(question)
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],question,context=job)
+    store.put_facts({'decline_unanswered_demographics':'Yes'})
+    assert resolve(store,job['host'],question,context=job)['value']=="I don't wish to answer"
+
+
+def test_office_commute_uses_an_exact_answer_instead_of_general_relocation(store,job):
+    from hireme.field_context import protected_from_model
+    question=field('You will need to be within a commutable distance to the Boston office. '
+                   'Are you comfortable with this requirement?*','combobox',['Yes','No'])
+    store.put_facts({'onsite':'Yes','relocate':'Yes','summer_2027_relocate':'Yes'})
+    assert protected_from_model(question)
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],question,context=job)
+    qid=store.ask(job['id'],job['host'],question['label'],question['options'],field=question,context=job)
+    store.answer_question(qid,'Yes')
+    assert resolve(store,job['host'],question,context=job)['value']=='Yes'
+
+
+@pytest.mark.parametrize('label,kind,key,value,other',[
+    ('Gender identity*','combobox','gender','Another identity','Woman'),
+    ('Race/ethnicity (select all that apply)*','checkbox-group','race','Asian','East Asian'),
+    ('Veteran status*','combobox','veteran','I am not a protected veteran','I am not a veteran or active military'),
+    ('I have a disability (physical or non-physical)*','combobox','disability','An unlisted answer','Yes'),
+])
+def test_demographic_opt_out_when_employer_has_no_matching_category(store,job,package,label,kind,key,value,other):
+    decline="I don't wish to answer"
+    question=field(label,kind,[other,decline])
+    store.put_facts({key:value})
+    with pytest.raises(Blocked,match='option_mismatch'):
+        resolve(store,job['host'],question,context=job)
+    store.put_facts({'decline_unanswered_demographics':'Yes'})
+    answer=resolve(store,job['host'],question,context=job)
+    assert answer['value']==decline
+    package.update(answers=[answer],steps=[],facts_hash=digest(store.facts()))
+    validate_package(store,job,package)
+    assert resolve(store,job['host'],{**question,'options':[value,decline]},context=job)['value']==value
+    with pytest.raises(Blocked,match='option_mismatch'):
+        resolve(store,job['host'],{**question,'options':[other]},context=job)
 
 
 def test_lever_question_heading_and_checkbox_group_use_employer_structure(store):

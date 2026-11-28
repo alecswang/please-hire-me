@@ -22,14 +22,19 @@ class ScreeningSnapshot:
     """
     job_ids: frozenset
     postings: frozenset
+    confirmed_postings: frozenset
+
+    def reason(self, job):
+        if job.get('host')!='jobs.ashbyhq.com':
+            return 'ashby_draft_uncertain' if job['id'] in self.job_ids else None
+        identity=application_identity(job.get('url',''))
+        posting_id=identity[2] if identity[0]=='ashby' else None
+        if posting_id in self.confirmed_postings:return 'already_applied_alias'
+        if job['id'] in self.job_ids or posting_id in self.postings:return 'ashby_draft_uncertain'
+        return None
 
     def blocks(self, job):
-        if job['id'] in self.job_ids:
-            return True
-        if job.get('host')!='jobs.ashbyhq.com':
-            return False
-        identity=application_identity(job.get('url',''))
-        return identity[0]=='ashby' and identity[2] in self.postings
+        return self.reason(job) is not None
 
 
 def screening_snapshot(store):
@@ -43,7 +48,17 @@ def screening_snapshot(store):
         ids.add(row['id'])
         identity=application_identity(row['url'])
         if identity[0]=='ashby':postings.add(identity[2])
-    return ScreeningSnapshot(frozenset(ids),frozenset(postings))
+    applied=set()
+    # Start with receipt records. A jobs-first plan can scan the entire job
+    # index twice for each screening batch, even when there are few receipts.
+    rows=store.db.execute("""SELECT j.url FROM application_records a CROSS JOIN jobs j ON a.job_id=j.id
+        WHERE j.host='jobs.ashbyhq.com' AND a.state='confirmed'
+        UNION SELECT j.url FROM job_decisions d CROSS JOIN jobs j ON d.job_id=j.id
+        WHERE j.host='jobs.ashbyhq.com' AND d.decision='manually_applied'""")
+    for row in rows:
+        identity=application_identity(row['url'])
+        if identity[0]=='ashby':applied.add(identity[2])
+    return ScreeningSnapshot(frozenset(ids),frozenset(postings),frozenset(applied))
 
 
 def _posting(store, job_id):

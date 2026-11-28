@@ -221,7 +221,7 @@ def test_foreign_or_mismatched_frame_stops_before_any_value_is_sent(store, hoste
 
 
 def test_receipt_frame_read_recovers_detachment_without_replaying_submit(store, hosted, monkeypatch):
-    from playwright.sync_api import Error
+    from patchright.sync_api import Error
     original = icims.ContentPage._read_document
     _, job, state = hosted
     failures = []

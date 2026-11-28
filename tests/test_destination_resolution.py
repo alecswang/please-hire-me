@@ -44,7 +44,7 @@ def test_unresolved_or_private_discovery_never_sends_a_request(monkeypatch, allo
     (None, 'ERR_CERT_DATE_INVALID', 'posting_navigation_review'),
 ])
 def test_only_proven_dns_outage_makes_route_failure_retryable(store, ats, monkeypatch, allowed, code, reason):
-    from playwright.sync_api import Error
+    from patchright.sync_api import Error
     with Browser(store, test_url=ats[0]) as browser:
         def fail(*args, **kwargs):
             browser.host_cache['127.0.0.1'] = allowed
@@ -55,7 +55,7 @@ def test_only_proven_dns_outage_makes_route_failure_retryable(store, ats, monkey
 
 
 def test_next_application_re_resolves_only_unavailable_destinations(store, ats, monkeypatch):
-    from playwright.sync_api import Error
+    from patchright.sync_api import Error
     with Browser(store, test_url=ats[0]) as browser:
         browser.host_cache = {'unavailable.invalid': None, 'private.invalid': False, 'public.invalid': True}
         def fail(*args, **kwargs):

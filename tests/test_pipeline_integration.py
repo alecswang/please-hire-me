@@ -192,7 +192,7 @@ class Posting:
                 " }else response=platform==='ashby'?await send(finalPayload):await fetch(location.href,{method:'POST',body:new FormData(form)});\n"
                 + (f" if(outcome==='receipt_read'||outcome==='challenge_receipt_read')await send({json.dumps(bootstrap)});\n" if self.platform == 'ashby' else '')
                 + " if(outcome==='captcha'){document.body.insertAdjacentHTML('beforeend','<iframe src=\"about:blank#bframe\" style=\"width:300px;height:100px\"></iframe>');return;}\n"
-                " if(outcome==='verification'){document.body.innerHTML='<p>A verification code was sent to test@candidate.invalid. To submit your application, enter the 8-character code.</p><label for=\"code\">Security code</label><input id=\"code\">';return;}\n"
+                " if(outcome==='verification'||outcome==='email_prompt_pending'){document.body.innerHTML='<p>A verification code was sent to test@candidate.invalid. To submit your application, enter the 8-character code.</p><label for=\"code\">Security code</label><input id=\"code\">';return;}\n"
                 " if(outcome.startsWith('verification_')){document.body.innerHTML='<p>A verification code was sent to test@candidate.invalid. To submit your application, enter the 8-character code.</p><form><label for=\"code\">Security code</label><input id=\"code\" maxlength=\"8\"><button type=\"submit\">Submit application</button></form>';\n"
                 "  document.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const route=ghLoader['routes/$url_token_.jobs_.$job_post_id'];await fetch(route.submitPath,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({job_application:window.fixtureGHApplication,fingerprint:'a'.repeat(40),security_code:document.getElementById('code').value})});location.assign(route.confirmationPath);});return;}\n"
                 " if(outcome==='rejected'){document.body.innerHTML=\"We couldn't submit your application. Your application submission was flagged as possible spam.\";return;}\n"
@@ -264,6 +264,17 @@ class ClosedATS:
         fixture = self
         def read(network, url, data=None):
             for posting in fixture.postings:
+                if posting.platform=='ashby' and data is None and url==f'https://api.ashbyhq.com/posting-api/job-board/{posting.tenant}?includeCompensation=true':
+                    if network.checkpoint:network.checkpoint()
+                    from hireme.ats_adapters import AshbyPostingAdapter
+                    public,_=AshbyPostingAdapter().navigation(posting.job)
+                    return {'jobs':[{'id':posting.req,'title':TITLE,'jobUrl':public,'applyUrl':public+'/application',
+                                     'descriptionPlain':DESCRIPTION}]}
+                greenhouse_host='boards-api.eu.greenhouse.io' if posting.region=='eu' else 'boards-api.greenhouse.io'
+                if (posting.platform=='greenhouse' and data is None and url==
+                        f'https://{greenhouse_host}/v1/boards/{posting.tenant}/jobs/{posting.url.rsplit("/",1)[1]}?questions=true'):
+                    if network.checkpoint:network.checkpoint()
+                    return {'id':posting.url.rsplit('/',1)[1],'title':TITLE,'questions':[]}
                 if (posting.platform=='greenhouse' and data is None and url==
                         'https://boards-api.greenhouse.io/v1/boards/'+posting.tenant+'/jobs/'+posting.url.rsplit('/',1)[1]+'?content=true'):
                     if network.checkpoint:network.checkpoint()
@@ -368,7 +379,12 @@ class ClosedATS:
             if posting.platform == 'lever': assert ('fixture-storage-' + posting.req).encode() in payload
             if posting.platform=='lever':
                 assert self.document_bytes in payload
-                route.fulfill(status=200,content_type='text/html',body='<html><body>'+RECEIPT+'</body></html>')
+                # A challenged Lever submission is answered with the challenge,
+                # never with the native receipt that would settle it.
+                route.fulfill(status=200,content_type='text/html',body='<html><body>'+(
+                    '<div class="h-captcha">Please complete the security check to continue.</div>'
+                    if posting.outcome=='captcha' else '<p>Enter the verification code.</p><form><input autocomplete="one-time-code"></form>'
+                    if posting.outcome=='email_prompt_pending' else RECEIPT)+'</body></html>')
             elif posting.outcome.startswith('verification'):
                 data=json.loads(payload)
                 if 'security_code' not in data:
@@ -634,9 +650,14 @@ def test_native_accepted_outcome_is_observed_after_authority_changes_without_new
     assert posting.requests == before and len(network.mailbox.messages_sent) == 1 and not network.unexpected
 
 
-@pytest.mark.parametrize('platform',['ashby','greenhouse','lever'])
-def test_challenge_completion_keeps_native_accepted_outcome_after_pause_without_another_write(store,monkeypatch,platform):
+@pytest.mark.parametrize(('platform','prompt'),[('ashby','captcha'),('greenhouse','captcha'),('lever','captcha'),
+                                                ('ashby','email'),('lever','email')])
+def test_challenge_completion_keeps_native_accepted_outcome_after_pause_without_another_write(store,monkeypatch,platform,prompt):
     posting=Posting(platform,'Synthetic challenge accepted then paused '+platform,'challenge_receipt_read')
+    if prompt=='email':
+        markup=posting.html().replace('<iframe id="fixture-challenge" src="about:blank#bframe" style="width:300px;height:100px"></iframe>',
+                                      '<input id="fixture-challenge" autocomplete="one-time-code">')
+        monkeypatch.setattr(posting,'html',lambda:markup)
     network=harness(store,monkeypatch,[posting])
     parent=network.browser_factory
     active=[]
@@ -660,6 +681,9 @@ def test_challenge_completion_keeps_native_accepted_outcome_after_pause_without_
                 browser=active[0]
                 assert browser.page.locator('#fixture-challenge').is_visible()
                 assert not (browser.ashby_submission or browser.native_submission).used
+                if prompt=='email':
+                    assert browser.page.locator('#fixture-challenge').input_value()==''
+                    browser.page.locator('#fixture-challenge').evaluate('e=>e.remove()')
                 browser.page.evaluate('() => window.fixtureComplete(document.querySelector("form"))')
         if kind in {'ashby_submission_response','native_submission_response'} and detail.get('acknowledged') and not paused:
             paused.append(True)
@@ -670,6 +694,7 @@ def test_challenge_completion_keeps_native_accepted_outcome_after_pause_without_
     assert store.db.execute('SELECT state FROM applications').fetchone()[0]=='confirmed'
     assert store.db.execute('SELECT status,submitted FROM runs').fetchone()[:]==('paused',1)
     if platform=='ashby':
+        assert posting.operations.index('ApiSetFormValueToFile') < posting.operations.index('ApiSetFormValue')
         assert posting.operations.count('ApiSubmitSingleApplicationFormAction')==1
         assert posting.operations.count('ApiJobPosting')==2
     assert store.db.execute("SELECT count(*) FROM events WHERE kind IN ('ashby_submission_write','native_submission_write')").fetchone()[0]==1
@@ -885,3 +910,42 @@ def test_greenhouse_native_pipeline_retains_rollout_evidence_without_retry(store
     store.update_settings({'allowed_application_ats':['greenhouse'],'max_per_cycle':3,'target_per_cycle':3,'max_per_day':10,'target_per_day':10,
                            'max_attempts_per_cycle':8,'stop_on_uncertain_outcome':True})
     assert commission(store,'restricted')['proofs']=={'greenhouse':app['id']}
+
+
+@pytest.mark.parametrize('platform', ['ashby', 'lever'])
+@pytest.mark.parametrize('complete', [False, True])
+def test_manual_email_prompt_after_dispatch_keeps_one_native_write(store,monkeypatch,platform,complete,capsys):
+    posting=Posting(platform,'Manual email after dispatch '+platform,'verification' if complete else 'email_prompt_pending')
+    network=harness(store,monkeypatch,[posting])
+    # Open the isolated test browser headless, then expose its synthetic
+    # operator session just as the existing CAPTCHA integration tests do.
+    parent=network.browser_factory
+    class OperatorBrowser(parent):
+        def __enter__(self):
+            super().__enter__()
+            self.visible=True
+            store.update_settings({'headless':False,'human_verification_wait_seconds':3 if complete else 1,
+                                   'gmail_verification':True})
+            return self
+    network.browser_factory=OperatorBrowser
+    event=store.event
+    def observe(kind,subject,detail):
+        event(kind,subject,detail)
+        if kind=='human_verification' and detail['phase']=='challenge':
+            browser=network.last_browser
+            assert (browser.ashby_submission or browser.native_submission).used
+            assert browser.page.get_by_label('Security code').input_value()==''
+            if complete:
+                browser.page.evaluate('text=>document.body.textContent=text',RECEIPT)
+    monkeypatch.setattr(store,'event',observe)
+    network.run()
+    expected='confirmed' if complete else 'unknown'
+    assert store.db.execute('SELECT state FROM applications').fetchone()[0]==expected
+    assert store.db.execute("SELECT count(*) FROM events WHERE kind='submit_intent'").fetchone()[0]==1
+    assert store.db.execute("SELECT count(*) FROM events WHERE kind IN ('ashby_submission_write','native_submission_write')").fetchone()[0]==1
+    logs=capsys.readouterr().err
+    assert logs.count('\a')==1 and 'email verification code' in logs
+    if not complete:
+        assert posting.url in logs and 'page_state' in logs
+        assert 'test@candidate.invalid' not in logs
+    assert not network.unexpected

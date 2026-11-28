@@ -1,4 +1,5 @@
 """Small native-widget operations shared by supported ATS flows."""
+from . import form_interaction
 from .util import Blocked
 
 LEVER_LOOKUP_TIMEOUT=5000
@@ -30,12 +31,12 @@ def _lever_location_search(browser,control,query):
     options=control.locator('xpath=..').locator('.dropdown-results .dropdown-location')
     control.fill('');control.press('Backspace')
     options.first.wait_for(state='detached',timeout=3000)
-    control.press_sequentially(query,delay=10)
+    control.press_sequentially(query,delay=80)
     return options
 
 
 def lever_location_snapshot(browser,control):
-    from playwright.sync_api import TimeoutError
+    from patchright.sync_api import TimeoutError
     selected=lever_location_value(control)
     if selected:return {'options':[selected],'value':selected}
     fact=browser.store.facts().get('location')
@@ -57,7 +58,7 @@ def lever_location_snapshot(browser,control):
 
 def select_lever_location(browser,control,field,label):
     import re
-    from playwright.sync_api import TimeoutError
+    from patchright.sync_api import TimeoutError
     if lever_location_value(control)==label:return
     try:
         for query in dict.fromkeys((label.split(',')[0],label)):
@@ -97,7 +98,7 @@ def select_combobox_exact(browser,control,field,label):
     if field.get('options',[]).count(label)!=1:raise Blocked('option_mismatch',field['label'])
     if field.get('lever_location'):return select_lever_location(browser,control,field,label)
     if committed_chips(control)==[label]:return
-    from playwright.sync_api import TimeoutError
+    from patchright.sync_api import TimeoutError
     from .answers import field_key
     import re
     def exact_target():
@@ -114,7 +115,12 @@ def select_combobox_exact(browser,control,field,label):
     # Existing visible choices are authoritative. Typing an abbreviation can
     # erase a static menu even when its meaning was mapped correctly.
     if target.count()!=1 and control.evaluate('(e)=>e.tagName==="INPUT"'):
-        control.fill(label.split(',')[0] if field_key(field['label'])=='location' else label)
+        if field_key(field['label'])=='location':
+            form_interaction.enter_text(browser,control,label.split(',')[0])
+        else:
+            # Ashby's canonical school lookup sends one request per input event.
+            # Search for the reviewed name without dispatching partial queries.
+            control.fill(label)
         target=exact_target()
     try:
         target.first.wait_for(state='visible',timeout=5000)

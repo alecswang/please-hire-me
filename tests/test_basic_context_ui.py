@@ -10,7 +10,7 @@ from tests.test_dashboard import launch,wait_for_dashboard
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_basic_context_save_reload_and_refresh_preserves_unsaved_edits(store,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
     base=f'http://127.0.0.1:{port}'

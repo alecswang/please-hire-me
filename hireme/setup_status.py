@@ -21,7 +21,7 @@ def _detect_browser(channel):
     if channel == 'chrome':
         return bool(shutil.which('google-chrome') or shutil.which('chrome')
                     or Path('/Applications/Google Chrome.app').exists())
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     with sync_playwright() as playwright:
         return Path(playwright.chromium.executable_path).is_file()
 

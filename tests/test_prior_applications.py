@@ -45,6 +45,20 @@ def test_old_external_application_is_held_without_inventing_a_local_submission(s
     assert not store.db.execute('SELECT 1 FROM model_requests').fetchone()
 
 
+def test_receipt_with_appreciation_for_an_exact_role_is_detected(store,optiver):
+    body=(f'Thank you for your interest in a future with Optiver. We appreciate you taking the time '
+          f'to apply for the {optiver["title"]} position. Our team will review your qualifications.')
+    assert prior.ingest(store,mail(optiver,subject='Thank you for applying to Optiver',body=body))
+    assert prior.matches(store,optiver)[0]['match_reason']=='Company and exact role in application email'
+
+
+def test_invitation_to_apply_for_a_second_role_is_not_a_receipt_for_it(store,optiver):
+    body=(f'We received your application for the Analyst Intern position at Optiver. '
+          f'You are welcome to apply for the {optiver["title"]} position as well.')
+    assert prior.ingest(store,mail(optiver,subject='Thank you for applying to Optiver',body=body))
+    assert not prior.matches(store,optiver)
+
+
 @pytest.mark.parametrize('body',[
     'Your application has been received. Our software engineers and traders work together. Meet a software engineer turned tech lead.',
     'Your application has been received. If you are selected, we may invite you to an interview.',

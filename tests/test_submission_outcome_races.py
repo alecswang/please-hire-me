@@ -2,7 +2,7 @@
 import json
 from types import SimpleNamespace
 
-from playwright.sync_api import Error as BrowserError
+from patchright.sync_api import Error as BrowserError
 import pytest
 
 from hireme.browser import Browser

@@ -7,7 +7,7 @@ from pypdf import PdfReader
 from hireme import tailored_resumes
 from hireme.application_artifacts import download
 from hireme.answers import validate_package
-from hireme.util import Blocked
+from hireme.util import Blocked, digest
 from tests.test_browser import ats,local_job
 
 
@@ -45,6 +45,25 @@ def test_generated_resume_is_used_in_a_valid_package_and_reuses_unchanged_source
     validate_package(store,job,package)
     assert dict(store.db.execute("SELECT * FROM documents WHERE kind='resume'").fetchone())==original
     assert store.db.execute("SELECT COUNT(*) FROM application_artifacts WHERE kind='resume'").fetchone()[0]==1
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_application_preferences_do_not_invalidate_acknowledged_resume_bytes(store,job,experience,legacy):
+    store.put_facts({'employment_restrictions':'Yes'})
+    document=tailored_resumes.generate(store,job)
+    original=tailored_resumes.validate(store,job,document)
+    if legacy:
+        row=store.db.execute('SELECT provenance FROM application_artifacts WHERE id=?',(document['artifact_id'],)).fetchone()
+        provenance=json.loads(row['provenance'])
+        provenance['sources']['facts']=store.facts()
+        store.db.execute('UPDATE application_artifacts SET provenance=?,fingerprint=? WHERE id=?',
+                         (json.dumps(provenance),digest(provenance['sources']),document['artifact_id']))
+    store.put_facts({'accept_employer_application_terms':'Yes','employment_restrictions':'No'})
+    assert tailored_resumes.generate(store,job)==document
+    assert tailored_resumes.validate(store,job,document)==original
+    store.put_facts({'phone':'5557654321'})
+    with pytest.raises(Blocked,match='tailored_resume_stale'):
+        tailored_resumes.validate(store,job,document)
 
 
 @pytest.mark.parametrize('change',['withdraw','edit','fact','posting','disabled','tamper','format'])

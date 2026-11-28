@@ -6,7 +6,7 @@ from tests.test_history_api import history_server
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_history_editor_repeat_entries_refresh_reconfirm_withdraw_and_literal_sources(store,history_server,width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     base=history_server
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page(viewport={'width':width,'height':900});errors=[]
@@ -85,7 +85,7 @@ def test_history_editor_repeat_entries_refresh_reconfirm_withdraw_and_literal_so
 
 
 def test_history_holds_offer_direct_editor_in_action_desk_and_question_queue(store,job,history_server):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.job_holds import hold
     store.db.execute("UPDATE jobs SET status='blocked',reason='history_confirmation_required' WHERE id=?",(job['id'],))
     hold(store,job,'history_confirmation_required','Education start month')

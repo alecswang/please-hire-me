@@ -4,6 +4,20 @@ import pytest
 
 from hireme.util import Blocked
 from hireme.workday_browser_posting import public_identity,verified_posting
+
+
+def test_franklin_candidate_home_and_published_career_sites_share_a_requisition():
+    from hireme.util import application_history_keys, application_identity
+
+    home='https://franklintempleton.wd5.myworkdayjobs.com/en-US/'
+    name='Intern---GCG-Strategy-and-Analytics_870100'
+    primary=home+'Primary-External-1/job/'+name
+    invited=home+'Invitation-Only/job/Stamford-Connecticut-United-States-of-America/'+name
+    assert application_identity(primary)!=application_identity(invited)
+    primary_keys=set(application_history_keys(primary))
+    assert primary_keys.intersection(application_history_keys(invited))
+    assert not primary_keys.intersection(application_history_keys(invited.replace('870100','870101')))
+    assert not primary_keys.intersection(application_history_keys(invited.replace('Invitation-Only','Internal')))
 from hireme.workday_browser_receipt import received_record
 
 URL='https://synthetic.wd5.myworkdayjobs.com/External/job/California/Compiler-Intern_R123-2'

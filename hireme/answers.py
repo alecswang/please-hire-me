@@ -4,10 +4,15 @@ import re
 
 from .util import Blocked, digest
 from .field_context import binding as contextual_binding, save_binding, present, field_context,validate_numeric
+from .field_context import (APPLICANT_VIDEO_LINK, DESIRED_TOTAL_COMPENSATION, EMPLOYEE_REFERRAL_FOLLOWUP, FLEXIBLE_START_CHOICES, OFFICE_COMMUTE, SENSITIVE_IDENTITY,
+                            availability_conflict, protected_from_model, requires_application_approval,
+                            model_derivable)
 from .answer_context import GENERIC_WORK_COUNTRY, employment_country_question, work_country_location, us_city_location
 
 # Bump when deterministic resolution changes so unattempted holds can recheck.
-AUTOMATIC_ANSWER_VERSION = 23
+AUTOMATIC_ANSWER_VERSION = 42
+PRIMARY_WORK_LOCATION = re.compile(r'where will you primarily be working from if hired[? *]*', re.I)
+INDUSTRY_YEARS_QUESTION = re.compile(r'how many years of industry experience do you have[? *]*', re.I)
 WRITING_SOURCE_VERSION = 4
 STUDENT_QUESTION=re.compile(r'(?:still student|are you (?:currently |still )?a student)[? *]*',re.I)
 
@@ -18,8 +23,9 @@ RULES = [
     (r"^(full |legal |full legal )?name\*?$", "full_name"),
     (r"^(legal )?first name\*?$", "first_name"), (r"^(legal )?last name\*?$", "last_name"),
     (r"^preferred (first )?name\*?$", "preferred_name"),
-    (r"^e-?mail( address)?\*?$", "email"), (r"^(phone|phone number|mobile|mobile phone)\*?$", "phone"),
-    (r"^(current )?location( \(city\))?\*?$", "location"), (r"^city\*?$", "city"),
+    (r"^e-?mail( address)?\*?$", "email"), (r"^(?:phone|mobile(?: phone)?)(?: number)?\*?$", "phone"),
+    (r"^(current |your )?location( \(city\))?\*?$", "location"), (r"^city\*?$", "city"),
+    (r"^(?:full )?(?:legal )?name in (?:your )?native language( \(if applicable\))?\*?$", "native_name"),
     (r"^state\*?$", "state"), (r"^(zip|zip code|postal code)\*?$", "postal_code"),
     (r"^(street address|address line 1)\*?$", "street"), (r"^country( of residence)?\*?$", "country"),
     (r"^linkedin( profile)?( url| link)?\*?$", "linkedin"), (r"^github( profile)?( url| link)?\*?$", "github"),
@@ -28,13 +34,16 @@ RULES = [
     (r"^(major|field of study|discipline|discipline\s*/\s*field of study)\*?$", "major"), (r"^(cumulative )?gpa\*?$", "gpa"),
     (r"^(expected |anticipated )?graduation( date| semester| term| season| month| year| month\s*/\s*year| month and year)?\*?$", "graduation"),
     (r"^are you (legally )?authorized to work in (the )?(united states|us|u\.s\.)\??\*?$", "work_authorized_us"),
+    (r"^do you currently have legal (?:united states|us|u\.s\.?) work authorization$", "work_authorized_us"),
     (r"^will you( now or in the future)? require( visa)? sponsorship( now or in the future)?\??\*?$", "needs_sponsorship"),
     (r"^do you( now or in the future)? require( visa)? sponsorship\??\*?$", "needs_sponsorship"),
     (r"^do you have unrestricted work authorization\??\*?$", "unrestricted_authorization"),
     (r"^country of citizenship\*?$", "citizenship"),
     (r"^are you a us person\??\*?$", "us_person"),
-    (r"^(gender|gender identity)\*?$", "gender"), (r"^(race|race / ethnicity|race/ethnicity)\*?$", "race"),
-    (r"^veteran status\*?$", "veteran"), (r"^disability status\*?$", "disability"),
+    (r"^(gender|gender identity)\*?$", "gender"),
+    (r"^race(?:\s*/\s*ethnicity)?(?: \(select all that apply\))?\*?$", "race"),
+    (r"^veteran status\*?$", "veteran"),
+    (r"^(?:disability status|i have a disability \(physical or non-physical\))\*?$", "disability"),
     (r"^(desired salary|salary expectations|desired compensation)\*?$", "salary"),
     (r"^notice period\*?$", "notice_period"),
 ]
@@ -46,6 +55,18 @@ AI_WRITING = (r"(?:ai|artificial\s+intelligence)(?:[-\s\u2010-\u2015]+(?:generat
               r"(?:applications?|answers?|responses?|submissions?)\b")
 APPLICANT_AI_AVOIDANCE = (r"\b(?:rather\s+than|instead\s+of)\s+(?:(?:using|submitting|providing)\s+)?"+AI_WRITING
                           +r"|\b(?:avoid|refrain\s+from)\s+(?:(?:using|submitting|providing)\s+)?"+AI_WRITING)
+APPLICANT_AI_MATERIALS = (r"\b(?:avoid|refrain\s+from)\s+using\s+(?:ai|artificial\s+intelligence)"
+                          r"(?:[-\s]+powered)?\b[^.!?\n]{0,125}\bto\s+(?:generate|write|draft|prepare)\s+"
+                          r"(?:(?:your|a|the)\s+)?(?:cv|r[eé]sum[eé]|cover\s+letter|writing\s+sample)\b")
+AI_AUTHORING_ACTION = r"(?:generate|write|draft|prepare|(?:assist|help)\s+with)"
+APPLICANT_AI_PASSIVE_RESTRICTION = (
+    r"\b(?:ai|artificial\s+intelligence)(?:\s+tools?)?"
+    r"(?:\s+(?:may|can)\s+be\s+used\s+[^.!?;]{1,160}?\bbut)?"
+    r"\s+(?:must\s+not|should\s+not|may\s+not|cannot|can['’]t)\s+be\s+used\s+to\s+"
+    + AI_AUTHORING_ACTION + r"(?:\s+or\s+" + AI_AUTHORING_ACTION + r")?"
+    r"\s+(?:(?:your|a|the)\s+)?(?:submitted\s+(?:content|materials?|answers?|responses?)"
+    r"|application\s+(?:materials?|answers?|responses?)|cv|r[eé]sum[eé]|cover\s+letter|writing\s+sample)\b"
+)
 # Question labels remain deliberately strict. Posting prose can describe
 # proving that software works without asking the applicant for a proof.
 REFUSE = re.compile(RESTRICTED_WORK+'|'+APPLICANT_AI_AVOIDANCE+r"|prove that",re.I)
@@ -54,10 +75,13 @@ PROOF_INSTRUCTION = (r"(?:^|[\n.!?:;]\s*)(?:[-*•]\s*)?(?:(?:please|can you|cou
                      r"|\b(?:please|your task is to|you (?:must|are asked to|are required to))\s+prove that\b")
 PAGE_REFUSE = re.compile(RESTRICTED_WORK
                         +'|'+APPLICANT_AI_AVOIDANCE
+                        +'|'+APPLICANT_AI_MATERIALS
+                        +'|'+APPLICANT_AI_PASSIVE_RESTRICTION
                         +r"|\b(?:must not|should not|may not|cannot|can.t|not to) use (?:ai|artificial intelligence)\b"
                         +r"|\b(?:do not|don.t) (?:allow|permit) (?:the use of )?(?:ai|artificial intelligence)(?:[- ](?:generated|assisted))?\b"
                         +r"|\b(?:ai|artificial intelligence)[- ](?:generated|assisted) (?:applications?|answers?|responses?|submissions?) (?:are|is) (?:not allowed|prohibited|forbidden)\b"
                         +'|'+PROOF_INSTRUCTION,re.I)
+MANUAL_WORK_GUARD_VERSION = 4
 
 
 def page_requires_manual_work(text):
@@ -68,7 +92,14 @@ def page_requires_manual_work(text):
         employer_notice=(re.fullmatch(r'(?:do not|don.t) use (?:ai|artificial intelligence)',match.group(),re.I)
                          and re.search(r'(?:^|[\n.!?;:])\s*(?:we|our (?:company|organization))\s*$',text[max(0,match.start()-80):match.start()],re.I)
                          and re.match(r"\s+to infer (?:(?:your|candidates['’]?|applicants['’]?)\s+)?(?:emotions|sensitive traits)\b",text[match.end():match.end()+140],re.I))
-        if not employer_notice:return True
+        # A third-person description of problem review is not an instruction
+        # to solve a problem in this application. Actual prompts stay strict.
+        review_description=(match.group().casefold()=='solve this'
+                            and re.search(r'\b(?:can|could|would) (?:a|an|another) (?:skilled |experienced )?'
+                                          r'(?:engineer|developer|reviewer)\s*$',text[max(0,match.start()-80):match.start()],re.I)
+                            and re.match(r'\s+with only the (?:given|provided) context\?',
+                                         text[match.end():match.end()+60],re.I))
+        if not employer_notice and not review_description:return True
     return False
 
 
@@ -90,6 +121,12 @@ def field_key(label):
     # Politically exposed person (PEP) declarations ask the same thing.
     if re.search(r'entrusted with (?:a )?(?:prominent )?(?:public )?(?:position|function)|politically exposed|family member of (?:someone|a person) holding such a position',label,re.I):return 'government_official'
     label=" ".join(label.strip().casefold().split()).rstrip(" *✱?:")
+    if DESIRED_TOTAL_COMPENSATION.fullmatch(label):return 'salary'
+    if re.fullmatch(r'do you have experience (?:working directly with (?:customers|clients) or (?:in )?business development|in business development or working directly with (?:customers|clients))',label):
+        return 'customer_or_business_development_experience'
+    if re.fullmatch(r'are you subject to (?:any |an? )?(?:restrictive covenants?(?: or non[- ]?compete agreements?)?|non[- ]?compete agreements?)'
+                    r'(?: that (?:might|could|would) (?:prevent|prohibit|restrict) you from (?:working for|joining) [\w .’&-]+)?',label):
+        return 'employment_restrictions'
     if re.fullmatch(r'(?:do you (?:currently )?(?:hold|possess)|have you got) an? active (?:u\.?s\.? |united states )?top secret security clearance',label):return 'active_top_secret'
     if re.fullmatch(r'(?:ideal start date(?: in office)?|(?:available )?internship start date)',label):return 'internship_start'
     if re.fullmatch(r'(?:ideal end date|(?:available )?internship end date)',label):return 'internship_end'
@@ -124,9 +161,12 @@ def field_key(label):
     if re.fullmatch(r'(?:phone )?(?:country|dial|calling) code|country phone code|country\s*/\s*territory phone code',label):return 'phone'
     if re.fullmatch(r'(?:phone|telephone)(?: number| device)? type',label):return 'phone_type'
     if label=='consent to receiving text messages':return 'sms'
-    if re.fullmatch(r'where are you (?:currently )?(?:located|based|living)',label):return 'location'
+    if (re.fullmatch(r'where are you (?:currently )?(?:located|based|living)',label)
+            or re.fullmatch(r'what city are you currently located in(?:\?\s*\(mandatory\))?',label)
+            or PRIMARY_WORK_LOCATION.fullmatch(label)):
+        return 'location'
     if re.fullmatch(r'(?:please )?(?:select|indicate|enter) the country where you (?:currently )?(?:reside|live)\.?',label):return 'country'
-    if re.fullmatch(r'(?:what are your )?pronouns',label):return 'pronouns'
+    if re.fullmatch(r'(?:what are your )?(?:personal )?pronouns?',label):return 'pronouns'
     if re.fullmatch(r'we care about addressing everyone correctly\. add your personal pronouns below to share with the hiring team\.',label):return 'pronouns'
     # Applicants often misspell it "pronounciation"; it is never the pronouns question.
     if re.fullmatch(r'(?:(?:your |legal |preferred )?name )?prono?unciation(?: of your name)?|(?:how (?:do|should) (?:we|you|i) (?:pronounce|say) your name)',label):return 'name_pronunciation'
@@ -138,7 +178,7 @@ def field_key(label):
     if re.fullmatch(r'what is your (?:cumulative )?gpa',label):return 'gpa'
     if re.fullmatch(r'what is your (?:race or ethnicity|race|ethnicity)',label):return 'race'
     if re.fullmatch(r'what is your disability status',label):return 'disability'
-    if re.fullmatch(r'what is your (?:military|veteran|protected veteran) status',label):return 'veteran'
+    if re.fullmatch(r"(?:what is your )?(?:military|(?:protected )?veteran(?:['’]s)?) status",label):return 'veteran'
     if re.fullmatch(r'(?:please indicate |what is )?your (?:(?:desired|expected) )?hourly (?:rate|pay)(?: requirement| expectation| range)?(?: for this internship)?',label):return 'salary'
     # A combined residence field needs the confirmed location, not only its
     # state component. Keep office preferences separate from current residence.
@@ -351,9 +391,21 @@ def _resume_internship(store, label):
 
 
 def _discovery_answer(label, options, context):
+    if EMPLOYEE_REFERRAL_FOLLOWUP.match(label):
+        return None
     # Bounded gaps: an essay such as "how did you debug it ... what did you
     # learn" is not a referral-source question.
-    if not re.search(r"how (?:did|have) you (?:first )?(?:hear(?:d)?|find out|learn(?:ed)?|come across|discover(?:ed)?)\s+(?:about|of)\b|how did you (?:first )?(?:find|discover|come across)\s+(?:us|(?:this|the|our)\s+(?:job|role|position|posting|opening|opportunity|internship|program|company|team))\b|where did you (?:first )?(?:find|hear|learn|see|discover)\b|how did you connect with|what led you to apply for (?:this|the) opportunity",label,re.I) and not (len(options)>=3 and sum(bool(re.search(r'linkedin|indeed|search engine|social media|news article',x,re.I)) for x in options)>=3 and all(x.casefold() in label.casefold() for x in options)):return None
+    listed_source = re.match(r'tell us how you heard about [^?!\n]{1,100} and this (?:job|role|internship)\b',label.strip(),re.I)
+    source_prompt = re.search(
+        r'how (?:did|have) you (?:first )?(?:hear(?:d)?|find out|learn(?:ed)?|come across|discover(?:ed)?)\s+(?:about|of)\b|'
+        r'how did you (?:first )?(?:find|discover|come across)\s+(?:us|(?:this|the|our)\s+'
+        r'(?:job|role|position|posting|opening|opportunity|internship|program|company|team))\b|'
+        r'where did you (?:first )?(?:find|hear|learn|see|discover)\b|how did you connect with|'
+        r'what led you to apply for (?:this|the) opportunity',label,re.I)
+    choice_prompt = (len(options)>=3 and all(x.casefold() in label.casefold() for x in options)
+                     and sum(bool(re.search(r'linkedin|indeed|search engine|social media|news article',x,re.I))
+                             for x in options)>=3)
+    if not (listed_source or source_prompt or choice_prompt):return None
     source=context.get('source','')
     if not source or source=='user':return None
     employer_board=source.startswith(('gh:','ash:','lv:','portal:')) or source=='official_board'
@@ -363,7 +415,8 @@ def _discovery_answer(label, options, context):
     if not options:
         names={'gh':'Your Greenhouse careers page.','ash':'Your Ashby careers page.',
                'lv':'Your Lever careers page.','portal':'Your careers website.',
-               'simplify':'The SimplifyJobs internship listings.'}
+               'simplify':'The SimplifyJobs internship listings.',
+               'tech-internships':'A public tech internship listing that linked to your careers board.'}
         answer=names.get(source.split(':',1)[0]) if ':' in source else 'Your careers page.' if employer_board else None
         return {'value':answer,'provenance':{'job_source':source}} if answer else None
     normal=lambda x:re.sub(r'[^a-z0-9]','',x.casefold())
@@ -381,6 +434,8 @@ def _discovery_answer(label, options, context):
         preferred=[brand+kind for brand in brands for kind in
                    ('careerswebsite','careerssite','careerspage','websitecareerspage','website','com')]+preferred
     unions=[x for x in options if re.search(r'(?:/|\bor\b)\s*(?:online )?job board\s*$',x,re.I)]
+    if listed_source and source.startswith(('gh:','ash:','lv:')):
+        preferred.extend(('jobboard','onlinejobboard','otherjobboard'))
     for candidate in preferred+['other','othernoneoftheabove']:
         matches=[x for x in options if normal(x)==candidate]
         if len(matches)==1:return {'value':matches[0],'provenance':{'job_source':source}}
@@ -426,14 +481,17 @@ def _phone_country_answer(store,field):
 
 
 def _employer_authorization_support(store,field,context):
-    label=' '.join(field['label'].strip().split()).rstrip(' *✱')
-    if not re.fullmatch(r'Will you require employer support to obtain or maintain authorization to work in that country\? e\.g\. \(work permit\)',label,re.I):return None
+    label=' '.join(field['label'].strip().split()).rstrip(' *✱:')
+    support_prompt=re.fullmatch(r'Will you require employer support to obtain or maintain authorization to work in that country\? e\.g\. \(work permit\)',label,re.I)
+    status_prompt=re.fullmatch(r'Please provide details on your current work authorization status in the United States',label,re.I)
+    if not (support_prompt or status_prompt):return None
     if not _us_location(work_country_location(context)):return None
     facts=store.facts();premises={'work_authorized_us':'Yes','unrestricted_authorization':'Yes','needs_sponsorship':'No'}
     if any(facts.get(key,{}).get('value')!=value for key,value in premises.items()):return None
     options=field.get('options',[])
-    if options and options.count('No')!=1:return None
-    return {'value':'No','provenance':{'employer_authorization_support':{
+    value='I am legally authorized to work for any employer in the United States.' if status_prompt else 'No'
+    if (status_prompt or options) and options.count(value)!=1:return None
+    return {'value':value,'provenance':{'employer_authorization_support':{
         key+'_revision':facts[key]['revision'] for key in premises}}}
 
 
@@ -450,12 +508,28 @@ def _student_visa_answer(store,field,context):
 
 
 def _us_eeo_ethnicity(store,field,context):
-    if field_key(field['label'])!='race' or not _us_location(work_country_location(context)):return None
+    if not _us_location(work_country_location(context)):return None
     options=field.get('options',[])
-    annotated=[re.fullmatch(r'(.+)\s+\(United States of America\)',option,re.I) for option in options]
-    if not options or not all(annotated):return None
     facts=store.facts();hispanic=facts.get('hispanic_latino');race=facts.get('race')
     if not hispanic or hispanic['value'] not in {'Yes','No'}:return None
+    ref=field.get('ref',{})
+    # Some Workday US forms label their Hispanic/Latino checkbox "Ethnicity".
+    # Its native field identity distinguishes the binary answer from race.
+    from .workday_site import HOST
+    native_field='personalInfoUS--hispanicOrLatino'
+    if (HOST.fullmatch(context.get('host','')) and field.get('type')=='checkbox'
+            and set(options)=={'Yes','No'} and len(options)==2
+            and re.fullmatch(r'ethnicity[ *✱]*',field['label'].strip(),re.I)
+            and (ref.get('id')==native_field or field.get('workday_field')==native_field)
+            and ref.get('name') in {None,'','hispanicOrLatino'}):
+        return {'value':hispanic['value'],'provenance':{'us_eeo_ethnicity':{
+            'hispanic_latino_revision':hispanic['revision']}}}
+    workday_group=(HOST.fullmatch(context.get('host','')) and field.get('type')=='checkbox-group'
+                   and field.get('workday_field')=='personalInfoUS--ethnicityMulti'
+                   and re.fullmatch(r'ethnicity[ *✱]*',field['label'].strip(),re.I))
+    if field_key(field['label'])!='race' and not workday_group:return None
+    annotated=[re.fullmatch(r'(.+)\s+\(United States of America\)',option,re.I) for option in options]
+    if not options or not workday_group and not all(annotated):return None
     normalize=lambda text:re.sub(r'[^a-z0-9]','',text.casefold())
     race_category=normalize(race['value']) if race else ''
     # Translate an explicitly confirmed regional identity into the employer's
@@ -464,11 +538,12 @@ def _us_eeo_ethnicity(store,field,context):
     if race_category in {'southeastasian','southasian','eastasian'}:race_category='asian'
     matches=[]
     for option,match in zip(options,annotated):
-        category=match[1].strip()
+        category=(match[1] if match else option).strip()
         if hispanic['value']=='Yes' and normalize(category)=='hispanicorlatino':matches.append(option)
         if hispanic['value']=='No' and race:
             group=re.fullmatch(r'(.+)\s+\(Not Hispanic or Latino\)',category,re.I)
-            if group and normalize(group[1])==race_category:matches.append(option)
+            if (group and normalize(group[1])==race_category
+                    or workday_group and normalize(category)==race_category):matches.append(option)
     if len(matches)!=1:return None
     evidence={'hispanic_latino_revision':hispanic['revision']}
     if hispanic['value']=='No':evidence['race_revision']=race['revision']
@@ -525,11 +600,14 @@ def _us_citizen_or_resident(store,label,options):
 
 def _export_citizenship_answer(store,label,options):
     """US citizenship establishes the exact citizen/national export category."""
-    if not re.search(r'\bITAR\b|International Traffic in Arms|export control',label,re.I):return None
-    if not re.search(r'identify|select|which|statement|are you any of the following\?',label,re.I):return None
+    status=re.fullmatch(r'(?:what is your )?citizenship status[? *]*',label.strip(),re.I)
+    export=(re.search(r'\bITAR\b|International Traffic in Arms|export control',label,re.I)
+            and re.search(r'identify|select|which|statement|are you any of the following\?',label,re.I))
+    if not status and not export:return None
     citizenship=store.facts().get('citizenship')
     if not citizenship or re.sub(r'[^a-z]','',citizenship['value'].casefold()) not in {'us','usa','unitedstates','unitedstatesofamerica'}:return None
-    matches=[o for o in options if re.fullmatch(r'(?:A |I am a )?(?:United States|U\.?S\.?) citizen(?: or national)?\.?',o.strip(),re.I)]
+    matches=[o for o in options if re.fullmatch(
+        r'(?:A |I am a )?(?:United States|U\.?S\.?) citizen(?: or national(?: of the United States)?)?\.?',o.strip(),re.I)]
     if len(matches)!=1:return None
     return {'value':matches[0],'provenance':{'citizenship_revision':citizenship['revision']}}
 
@@ -614,6 +692,42 @@ def _cohort_answer(store, field, context):
         if early['value']<=month<=late['value']:chosen.append(option)
     value=_multiple(field,chosen)
     return {'value':value,'provenance':{'start_window':{'earliest_start_revision':early['revision'],'latest_start_revision':late['revision']}}} if value else None
+
+
+def _confirmed_summer_start_answer(store, field, context):
+    """Select the sole start date that fits even at the longest advertised duration."""
+    from datetime import date,timedelta
+    from .policy import _PROGRAM_MONTHS,_summer_2027
+
+    options=field.get('options',[])
+    if (len(options)!=2 or field.get('type') not in {'checkbox-group','radio','select','combobox'}
+            or not FLEXIBLE_START_CHOICES.fullmatch(field['label'].strip()) or not _summer_2027(context)):
+        return None
+    durations=re.findall(r'(?im)^\s*(?:[-•]\s*)?length of program:\s*(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?\s+weeks?\b',
+                         context.get('description',''))
+    if len(durations)!=1:return None
+    low,high=durations[0]
+    weeks=int(high or low)
+    if not 1<=int(low)<=weeks<=52:return None
+    facts=store.facts()
+    try:
+        early,late=(facts[key] for key in ('internship_start','internship_end'))
+        first,last=(date.fromisoformat(fact['value']) for fact in (early,late))
+        weekdays=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
+        choices=[]
+        for option in options:
+            match=re.fullmatch(r'(?:(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?'
+                r'([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(2027)',option,re.I)
+            if not match:return None
+            weekday,month,day,year=match.groups()
+            start=date(int(year),_PROGRAM_MONTHS[month.casefold()],int(day))
+            if weekday and weekdays[start.weekday()]!=weekday.casefold():return None
+            if first<=start and start+timedelta(weeks=weeks)<=last:choices.append(option)
+    except (KeyError,ValueError):
+        return None
+    if len(choices)!=1:return None
+    return {'value':choices[0],'provenance':{'summer_start_dates':{
+        'start_revision':early['revision'],'end_revision':late['revision'],'maximum_weeks':weeks}}}
 
 
 def _context_preference(store, label, options, context, field=None):
@@ -740,6 +854,17 @@ def _routine_logistics(store, field, context):
     label=' '.join(field['label'].casefold().split()).rstrip(' *✱?:')
     facts=store.facts()
     ats=context.get('field_context',{}).get('ats')
+    referral_followup = EMPLOYEE_REFERRAL_FOLLOWUP.match(field['label'])
+    if (ats == 'Greenhouse' and referral_followup
+            and field.get('type') in {'text', 'textarea'} and not field.get('options')):
+        source_label = referral_followup['source'].casefold()
+        parents = [answer for answer in context.get('previous_answers', [])
+                   if answer['field']['label'].casefold().rstrip(' *✱') == source_label
+                   and 'Employee Referral' in answer['field'].get('options', [])]
+        if len(parents) == 1:
+            parent = parents[0]
+            if parent['value'] in parent['field']['options'] and parent['value'] != 'Employee Referral':
+                return {'value': 'N/A', 'provenance': {'conditional_referral_source': digest(parent)}}
     if label=='are you currently enrolled in a university or program and will return to the program upon completion of internship':
         from .policy import employment_kind
         end=facts.get('internship_end');graduation=facts.get('graduation')
@@ -871,6 +996,8 @@ def _fits_writing_limits(value, field, context=None):
 
 
 def _compatible_binding(key, label):
+    if key in {'customer_or_business_development_experience','employment_restrictions'}:
+        return field_key(label)==key
     if key in {'active_top_secret','internship_start','internship_end','sat_score','sat_superscore','high_school_graduation','over_18'}:
         return field_key(label)==key
     if key in {'college_start','graduation'} and field_key(label)==key:return True
@@ -951,6 +1078,9 @@ def _field_fact_key(store,label,context):
 
 def _compatible_field(key, field, context=None):
     label=field['label']
+    if key=='location' and PRIMARY_WORK_LOCATION.fullmatch(label.strip()):
+        location=(context or {}).get('location','')
+        return bool(re.fullmatch(r'remote\s*[,;·-]?\s*(?:united states|usa?)',location.strip(),re.I))
     if key=='onsite' and re.search(r'full[ -]time|\b\d+\s*hours?\b',label,re.I):return False
     if key in {'internship_start','internship_end'}:
         from .policy import employment_kind
@@ -1025,15 +1155,86 @@ def _work_status_answer(store, field, key, context):
     return {'value':matches[0],'provenance':provenance}
 
 
-def _employer_scope(store,host,label,context):
+def _employer_visa_fact_answer(store, field, context):
+    label=field['label'].strip().rstrip(' ?*').casefold()
+    instruction=r'Please list either (?:U\.?S\.? Citizen|United States Citizen) or (?:a )?specific visa\.?'
+    help_text=' '.join((field.get('help_text') or '').split())
+    status=label=='what is your current visa status' and bool(re.fullmatch(
+        instruction+r'(?: '+instruction+r')?',help_text,re.I))
+    sponsorship=bool(re.fullmatch(r'would you require a new h[- ]?1b sponsorship to work with us',label))
+    based_on_visa=bool(re.fullmatch(r'is your (?:employment |work )?eligibility (?:is )?based on a work visa',label))
+    fallback=r'please enter n/a if you do not require work authorization\.?'
+    work_permit_question=(r'(?:if you have a current work authorization/status, when does it expire|'
+                          r'if applicable, please list any extension options for your current work authorization status)')
+    expiry_or_extension=bool(re.fullmatch(work_permit_question+r'[?.]?\s*\('+fallback+r'\)',label)
+                             or (re.fullmatch(work_permit_question+r'[?.]?',label)
+                                 and re.fullmatch(fallback,help_text,re.I)))
+    if not (status or sponsorship or based_on_visa or expiry_or_extension) or not _us_location(work_country_location(context)):return None
+    facts=store.facts()
+    citizenship=facts.get('citizenship')
+    if not citizenship or re.sub(r'[^a-z]','',citizenship['value'].casefold()) not in {
+            'us','usa','unitedstates','unitedstatesofamerica','uscitizen','unitedstatescitizen'}:return None
+    provenance={'citizenship_revision':citizenship['revision']}
+    if expiry_or_extension and field['type'] in {'text','textarea'} and not field.get('options'):
+        if (facts.get('temporary_work_authorization',{}).get('value')=='Yes'
+                or facts.get('work_authorized_us',{}).get('value')=='No'
+                or facts.get('needs_sponsorship',{}).get('value')=='Yes'):
+            raise Blocked('mapping_review','Conflicting US citizenship and work-status facts')
+        return {'value':'N/A','provenance':provenance}
+    if status and field['type'] in {'text','textarea'} and not field.get('options'):
+        return {'value':'U.S. Citizen','provenance':provenance}
+    if based_on_visa and set(field.get('options',[]))=={'Yes','No'}:
+        if facts.get('temporary_work_authorization',{}).get('value')=='Yes':raise Blocked('mapping_review',label)
+        return {'value':'No','provenance':provenance}
+    needs=facts.get('needs_sponsorship')
+    if sponsorship and needs and needs['value']=='No' and set(field.get('options',[]))=={'Yes','No'}:
+        return {'value':'No','provenance':{**provenance,'needs_sponsorship_revision':needs['revision']}}
+    return None
+
+
+def _workday_former_employee(label):
+    return bool(re.fullmatch(r'Are you a former Employee\s*/\s*Contractor\?',label.strip().rstrip(' *✱'),re.I))
+
+
+def _employer_scope(store,host,label,context,key):
     employer=host.split('|',1)[1] if '|' in host else store.company(context['company']) if context.get('company') else None
     prior={store.company(x) for x in store.settings()['prior_employers']}
+    prior.update(store.company(entry['values']['organization']) for entry in store.history_entries('employment'))
     pattern=r'[^a-z0-9]*'.join(re.escape(char) for char in employer or '')
-    named=bool(employer and (re.search(r'\b(?:this|your|the) company\b',label,re.I) or re.search(r'(?<![a-z0-9])'+pattern+r'(?![a-z0-9])',label.casefold())))
+    verified_workday=(key=='worked_outside_resume' and employer and _workday_former_employee(label)
+                      and context.get('host','').endswith('.myworkdayjobs.com')
+                      and context.get('_workday_public_identity',{}).get('requisition_id'))
+    named=bool(verified_workday or employer and (re.search(r'\b(?:this|your|the) (?:company|organization)\b|\b(?:work(?:ed|ing)?|employed) here\b',label,re.I)
+                             or re.search(r'(?<![a-z0-9])'+pattern+r'(?![a-z0-9])',label.casefold())))
     words=re.findall(r'[a-z0-9]+',context.get('company','').casefold())
     short=words[0] if words and len(words[0])>=4 and words[0] not in {'software','university','research','group','technologies','capital'} else None
     if short and re.search(r'(?<![a-z0-9])'+re.escape(short)+r'(?![a-z0-9])',label.casefold()):named=True
+    if named and key=='worked_outside_resume' and not verified_workday:
+        targets='|'.join((pattern,re.escape(short) if short else pattern,r'(?:this|your|the) (?:company|organization)'))
+        direct=r'\b(?:work(?:ed|ing)?\s+(?:at|for|with)|employ(?:ed|ment)\s+(?:at|by|with))\s+(?:'+targets+r')(?![a-z0-9])'
+        named=bool(re.search(direct,label,re.I) or re.search(r'\b(?:work(?:ed|ing)?|employed) here\b',label,re.I))
+    if named and employer not in prior:
+        from .history_import import candidates
+        # An employer printed on the selected résumé vetoes a negative.
+        # A parser suggestion alone never creates a positive work claim.
+        _,resume_text=_resume_evidence(store)
+        prior.update(store.company(row['values']['organization']) for row in candidates(resume_text.splitlines())
+                     if row['kind']=='employment' and row['values'].get('organization'))
     return named,employer in prior or bool(short and any(p.startswith(short) for p in prior))
+
+
+def _employer_history_key(label):
+    if re.search(r'\b(?:competitors?|vendors?|customers?|clients?|suppliers?|affiliates?|subsidiaries?|'
+                 r'professional relationships?|health\s*care|investments?|reference|debar\w*|OIG|'
+                 r'government|military|procurement|publicly[- ]funded|state[- ]owned|auditor)\b',label,re.I):
+        return None
+    if _workday_former_employee(label):return 'worked_outside_resume'
+    if re.search(r'\b(?:previously|ever|before).{0,25}(?:work|employ)|(?:work|employ).{0,65}(?:previously|before|in the past|contractor)', label,re.I):
+        if not re.search(r'\b(?:you or|family|relative|friend|for other|another|outside)\b',label,re.I):
+            return 'worked_outside_resume'
+    if re.search(r'(?:know anyone|family|friends?|spouse|partner|relative|related to|referred (?:to this role |for this role )?by).{0,70}(?:company|work|employ)|(?:know anyone|personal contacts)',label,re.I):
+        return 'contacts_outside_resume'
+    return None
 
 
 def _foreign_targets(store, template, context):
@@ -1133,6 +1334,21 @@ def _abstain(store, key, method, label):
     if key:store.db.execute('INSERT OR REPLACE INTO model_abstentions VALUES(?,?,?,?)',(key,method,label,now()))
 
 
+def _grounded_page_answer(store, host, field, context):
+    """A page-planned answer to a protected question, cited only to current facts/history."""
+    from .page_answers import cached as page_cached
+    answer=page_cached(store,host,field,context)
+    if not answer or not answer['provenance'].get('grounded_protected'):return None
+    try:
+        _validate_writing(store,answer)
+        if answer['provenance'].get('field_hash')!=digest(context['field_context']):return None
+        if field.get('options') and not _listed_answer(field,answer['value']):return None
+        validate_numeric(answer['value'],field)
+    except Blocked:
+        return None
+    return answer
+
+
 def _validate_writing(store, answer):
     templates={t['id']:t for t in store.templates()}
     parts=answer['provenance'].get('sample_parts',[])
@@ -1205,7 +1421,12 @@ def _unanswered_demographic_decline(store, field):
     """An explicit applicant preference may decline a survey without asserting a trait."""
     preference=store.facts().get('decline_unanswered_demographics')
     if not preference or preference['value']!='Yes' or not field.get('required'):return None
-    if not re.fullmatch(r'(?:sexual orientation|gender(?: identity)?|pronouns?|race(?:\s*/\s*ethnicity)?|ethnicity|(?:protected )?veteran status|disability status)[? *]*',field['label'].strip(),re.I):return None
+    survey_label=(r"(?:sexual orientation|gender(?: identity)?|pronouns?|"
+                  r"race(?:\s*/\s*ethnicity)?(?: \(select all that apply\))?|ethnicity|"
+                  r"(?:protected )?veteran(?:['’]s)? status|disability status|"
+                  r"I have a disability \(physical or non-physical\))[? *✱]*")
+    label=field['label'].strip()
+    if not (SENSITIVE_IDENTITY.fullmatch(label) or re.fullmatch(survey_label,label,re.I)):return None
     decline=(r"(?:I (?:do not|don't) (?:wish|want) to answer(?: this question)?|"
              r"(?:I )?(?:prefer|choose) not to (?:answer|say|disclose|self.identify)|"
              r"(?:I )?decline to (?:specify|self.identify|identify my protected veteran status))")
@@ -1235,6 +1456,54 @@ def _recorded_imc_application(store, field, context):
     return None
 
 
+PRIOR_COMPANY_APPLICATION=re.compile(
+    r'^(?:have|did) you (?:ever |previously |already )?(?:applied|submitted an application|completed an application)\b'
+    r'(?P<scope>.{0,80}?)\b(?:at|with|to|@)\s*(?P<company>[^?*]{2,60}?)'
+    r'(?:\s+(?:before|previously|in the past))?(?:,?\s+(?:within|in) the (?:last|past) (?P<n>\d+)(?:\s*[-–]\s*(?P<m>\d+))?\s*(?P<unit>months?|years?))?'
+    r'\s*\??\s*[*✱]?\s*$', re.I)
+
+
+def _prior_company_application(store, field, context):
+    """Have you applied to this employer before? Grounded in the ledger and mail scan.
+
+    Yes: a confirmed application to this company is recorded in the window.
+    No: no attempt of any state is recorded for the company, and this
+    company's prior-application email scan is current and found nothing.
+    Unknown earlier outcomes abstain.
+    """
+    match=PRIOR_COMPANY_APPLICATION.match(' '.join(field['label'].split()))
+    company=context.get('company','')
+    if not match or not company or not context.get('id'):return None
+    named=store.company(match['company'].strip(' .'))
+    own=store.company(company)
+    if named!=own and not re.search(r'\b'+re.escape(company.split()[0])+r'\b',match['company'],re.I):return None
+    options=field.get('options') or []
+    yes=[o for o in options if o.strip().casefold()=='yes'];no=[o for o in options if o.strip().casefold()=='no']
+    if len(yes)!=1 or len(no)!=1:return None
+    from datetime import datetime,timedelta
+    from .util import now
+    current=datetime.fromisoformat(now())
+    cutoff=None
+    if match['n']:
+        span=int(match['m'] or match['n'])
+        cutoff=(current-timedelta(days=(30.5*span if match['unit'].lower().startswith('month') else 365.25*span))).isoformat()
+    history=[row for row in store.application_history() if own in row['company_keys'] and row['job_id']!=context['id']
+             and row['state']!='prepared']
+    if any(row['state'] in {'unknown','submitting','awaiting_verification'} for row in history):return None
+    confirmed=[row for row in history if row['state']=='confirmed' and (cutoff is None or (row['attempted'] or '')>=cutoff)]
+    if confirmed:
+        return {'value':yes[0],'provenance':{'recorded_company_application':confirmed[0]['id']}}
+    if [row for row in history if row['state']=='confirmed']:
+        return None if cutoff is None else {'value':no[0],'provenance':{'recorded_company_application_outside':cutoff}}
+    if history or not store.settings()['gmail_prior_applications']:return None
+    from .prior_applications import require_recent_check,check_saved
+    try:
+        require_recent_check(store,context);check_saved(store,context)
+    except Blocked:
+        return None
+    return {'value':no[0],'provenance':{'no_recorded_company_application':own,'prior_mail_scan':'current'}}
+
+
 def resolve(store, host, field, provider=None, context=None):
     if field.get('type')=='ashby_education':
         from .ashby_education import resolve as education
@@ -1243,6 +1512,14 @@ def resolve(store, host, field, provider=None, context=None):
     context['max_sentences']=_sentence_cap(field,context)
     context['single_line']=field.get('type')=='text'
     context['field_context']=field_context(host,field,context)
+    from .application_preferences import (advertised_date_answers, advertised_schedule, advised_technical_preference,
+                                          employer_application_terms, employer_relationship_disclosure,
+                                          fixed_summer_program_dates,
+                                          stale_internship_cohort, standard_acknowledgment)
+    if availability_conflict(field,context):
+        preferred=stale_internship_cohort(field,context,store.facts(),store.settings())
+        if preferred:return {'field':field,**preferred}
+        raise Blocked('posting_question_conflict',label)
     if field.get('type')=='combobox' and not options:
         if field.get('required') or field.get('value'):raise Blocked('unsupported_widget',label+' — dropdown options were not available for validation')
         return None
@@ -1251,6 +1528,9 @@ def resolve(store, host, field, provider=None, context=None):
     source_hash=writing_context_hash(store,context)
     context.update(writing_context(store))
     if REFUSE.search(label):raise Blocked('human_work_sample',label)
+    protected=protected_from_model(field)
+    option_translator=provider
+    if protected:provider=None
     past_application = _recorded_imc_application(store,field,context)
     if past_application:
         store.resolve_known_question(host,label,options,field=field,context=context)
@@ -1266,19 +1546,60 @@ def resolve(store, host, field, provider=None, context=None):
     exact_name=field.get('type')=='text' and field_key(label)=='full_name' and 'full_name' in store.facts()
     graduation_confirmation=_graduation_confirmation(store,field) or _closest_graduation_month(store,field)
     saved=None if graduation_confirmation or student_confirmation else store.saved_answer(host,label,options,field=field,context=context)
+    if protected and not saved and model_derivable(field):
+        grounded=_grounded_page_answer(store,host,field,context)
+        if grounded:
+            store.resolve_known_question(host,label,options,field=field,context=context)
+            return {'field':field,**grounded}
+    if APPLICANT_VIDEO_LINK.search(label) and (not saved or saved['fact_key']):
+        if field.get('required') or field.get('value'):
+            raise Blocked('missing_fact',label)
+        return None
+    identity_survey=SENSITIVE_IDENTITY.fullmatch(label.strip())
+    if (identity_survey or OFFICE_COMMUTE.search(label)) and (not saved or saved['fact_key']):
+        declined=_unanswered_demographic_decline(store,field) if identity_survey else None
+        if declined:
+            store.resolve_known_question(host,label,options,field=field,context=context)
+            return declined
+        if field.get('required') or field.get('value'):raise Blocked('missing_fact',label)
+        return None
+    if INDUSTRY_YEARS_QUESTION.fullmatch(label.strip()) and not saved:
+        if field.get('required') or field.get('value'):
+            raise Blocked('missing_fact',label+' — confirm industry experience separately from general experience')
+        return None
+    if not saved and (requires_application_approval(field) or 'privacy' in label.casefold()):
+        approved=(employer_application_terms(field,context,store.facts())
+                  or standard_acknowledgment(field,context,store.facts()))
+        if approved:
+            store.resolve_known_question(host,label,options,field=field,context=context)
+            return {'field':field,**approved}
+    if requires_application_approval(field) and not saved:
+        filled=bool(field.get('value')) and (field['type']!='checkbox' or field['value']!='No')
+        if field.get('required') or filled:raise Blocked('application_agreement_review',label)
+        return None
     if not saved:
-        ordinary=(_adult_or_permit_answer(store,field) or _combined_messaging_decline(store,field)
+        ordinary=(employer_relationship_disclosure(store,field,context)
+                  or advertised_date_answers(field,context,store.facts(),store.settings())
+                  or fixed_summer_program_dates(field,context,store.facts())
+                  or advertised_schedule(field,context,store.facts(),store.settings())
+                  or advised_technical_preference(field,context,store.facts(),store.settings())
+                  or _adult_or_permit_answer(store,field) or _combined_messaging_decline(store,field)
                   or _student_visa_answer(store,field,context)
+                  or _employer_visa_fact_answer(store,field,context)
                   or _phone_country_answer(store,field) or _employer_authorization_support(store,field,context)
-                  or _us_eeo_ethnicity(store,field,context))
+                  or _us_eeo_ethnicity(store,field,context)
+                  or _prior_company_application(store,field,context))
         if ordinary:
+            if ordinary['provenance'].get('application_preference'):
+                if not _fits_writing_limits(ordinary['value'],field,context):raise Blocked('answer_too_long',label)
+                validate_numeric(ordinary['value'],field)
             store.resolve_known_question(host,label,options,field=field,context=context)
             return {'field':field,**ordinary}
     # Exact saved approvals take precedence over generated answer caches.
     # Chronological confirmations still use the current confirmed dates.
     from .page_answers import cached as page_cached
     stale_writing=None
-    writing=None if exact_name or explicit_year or student_confirmation or graduation_confirmation or saved else (page_cached(store,host,field,context) or store.writing_answer(host,label,options))
+    writing=None if protected or exact_name or explicit_year or student_confirmation or graduation_confirmation or saved else (page_cached(store,host,field,context) or store.writing_answer(host,label,options))
     if writing:
         try:
             _validate_writing(store,writing)
@@ -1317,8 +1638,9 @@ def resolve(store, host, field, provider=None, context=None):
             fact=store.facts().get(saved['fact_key'])
             if not fact:raise Blocked('stale_answer',label)
             if saved['fact_key'] in {'worked_outside_resume','contacts_outside_resume'}:
-                named,prior_match=_employer_scope(store,host,label,context)
-                if fact['value']!='No' or not named or prior_match:raise Blocked('stale_answer',label)
+                named,prior_match=_employer_scope(store,host,label,context,saved['fact_key'])
+                if (fact['value']!='No' or not named or prior_match
+                        or _employer_history_key(label)!=saved['fact_key']):raise Blocked('stale_answer',label)
         key=saved['fact_key']
         value=present(key,fact['value'],field) if key else saved['value']
         provenance=({'fact_key':key,'revision':fact['revision']} if key and fact['value']!=saved['value']
@@ -1344,14 +1666,14 @@ def resolve(store, host, field, provider=None, context=None):
         if education_date:key='college_start' if label.lower().startswith('start') else 'graduation'
         # A posting's distinctive first company word can establish a short-form
         # employer mention. Abstain if that same word appears in prior employers.
-        employer_named,prior_match=_employer_scope(store,host,label,context)
-        if employer_named and not prior_match:
-            if re.search(r'(?:previously|ever|before).{0,20}(?:work|employ)|(?:work|employ).{0,30}(?:previously|before)',label,re.I) and store.facts().get('worked_outside_resume',{}).get('value')=='No':key='worked_outside_resume'
-            elif re.search(r'(?:know anyone|family|spouse|partner|relative|related to|referred (?:to this role |for this role )?by).{0,70}(?:company|work|employ)|(?:know anyone|personal contacts)',label,re.I) and store.facts().get('contacts_outside_resume',{}).get('value')=='No':key='contacts_outside_resume'
+        employer_fact=_employer_history_key(label)
+        if employer_fact and store.facts().get(employer_fact,{}).get('value')=='No':
+            employer_named,prior_match=_employer_scope(store,host,label,context,employer_fact)
+            if employer_named and not prior_match:key=employer_fact
         if (not key and re.search(r'(?:authorized|eligible) to work',label,re.I)
                 and GENERIC_WORK_COUNTRY.search(label) and _us_location(work_country_location(context))
                 and _compatible_field('work_authorized_us',field,context)):key='work_authorized_us'
-        binding=contextual_binding(store,host,field,context)
+        binding=None if protected else contextual_binding(store,host,field,context)
         if binding and not education_date:
             # Exact semantic rules supersede older model-selected bindings.
             key=key or (binding['fact_key'] if _compatible_field(binding['fact_key'],field,context) else None)
@@ -1400,7 +1722,9 @@ def resolve(store, host, field, provider=None, context=None):
             template=next((t for t in choices if t['id']==selected),None)
         if graduation_confirmation:
             key=None;template=None;derived=graduation_confirmation
-        if not key and not derived:derived=_routine_logistics(store,field,context) or _context_preference(store,label,options,context,field)
+        if not key and not derived:
+            derived=(_confirmed_summer_start_answer(store,field,context) or _routine_logistics(store,field,context)
+                     or _context_preference(store,label,options,context,field))
         if not key and not template:derived=derived or _role_answer(label,options,context,store) or _resume_internship(store,label) or _discovery_answer(label,options,context) or _local_campus_answer(store,label) or _chronological_academic_year(store,label) or _current_enrollment(store,label,options) or _us_citizen_or_resident(store,label,options) or _export_citizenship_answer(store,label,options) or _cohort_answer(store,field,context)
         if key and key not in store.facts() and provider and store.settings()['tailored_writing'] and key in {'school','degree','major','skills','location','city','state','alternate_email'}:
             key=None  # Approved context may state an ordinary fact not separately entered.
@@ -1521,10 +1845,20 @@ def resolve(store, host, field, provider=None, context=None):
     elif field.get('type') in ('radio','select','combobox','checkbox','checkbox-group','yesno') and options:
         try:value=_option_value(key,value,options,context)
         except Blocked:
-            mapped=_mapped_option(store,key,field,provider) if key and provenance.get('fact_key')==key else None
+            # A reviewed wording translation can reuse a deterministically
+            # matched fact. Protected questions never reach the fact planner.
+            mapped=_mapped_option(store,key,field,option_translator) if key and provenance.get('fact_key')==key else None
             if mapped is None:
                 explicit=_explicit_context_answer(store,host,field,key,provider,context)
                 if explicit:return explicit
+                # A profile fact can use a category the employer does not offer.
+                # Use the applicant's opt-out only if no exact or approved answer applies.
+                declined=None
+                if not saved and not any(option.casefold().strip()==value.casefold().strip() for option in options):
+                    declined=_unanswered_demographic_decline(store,field)
+                if declined:
+                    store.resolve_known_question(host,label,options,field=field,context=context)
+                    return declined
                 raise Blocked('option_mismatch',label)
             value=mapped;provenance={**provenance,'option_mapping':True}
     if field.get('date_format'):value=present(None,value,field)
@@ -1545,6 +1879,21 @@ def validate_package(store, job, package):
     for index,answer in enumerate(package["answers"]):
         field=answer["field"]
         prov=answer.get("provenance",{})
+        if availability_conflict(field,job):
+            if resolve(store,job.get('answer_scope',job['host']),field,context=job)!=answer:
+                raise Blocked('posting_question_conflict',field['label'])
+            continue
+        if requires_application_approval(field):
+            if (not ({'answer_id','application_preference'} & prov.keys() or prov.get('grounded_protected'))
+                    or resolve(store,job.get('answer_scope',job['host']),field,context=job)!=answer):
+                raise Blocked('application_agreement_review',field['label'])
+            continue
+        if protected_from_model(field) and prov.get('grounded_protected'):
+            if resolve(store,job.get('answer_scope',job['host']),field,context=job)!=answer:
+                raise Blocked('unsupported_or_stale_answer',field['label'])
+            continue
+        if protected_from_model(field) and ('sample_parts' in prov or 'template_id' in prov):
+            raise Blocked('unsupported_or_stale_answer',field['label'])
         if STUDENT_QUESTION.fullmatch(field['label'].strip()):
             if 'current_student_history' not in prov:raise Blocked('unsupported_or_stale_answer',field['label'])
             if resolve(store,job.get('answer_scope',job['host']),field,context=job)!=answer:
@@ -1563,8 +1912,12 @@ def validate_package(store, job, package):
             if prov.get('context_answer') and prov.get('field_hash')!=digest(field_context(job.get('answer_scope',job['host']),field,{**job,'previous_answers':package['answers'][:index]})):raise Blocked('stale_writing_context')
             validate_numeric(answer['value'],field)
             from .page_answers import cached as page_cached
-            cached=(page_cached(store,job.get('answer_scope',job['host']),field,{**job,'previous_answers':package['answers'][:index]}) if prov.get('page_plan')
-                    else store.writing_answer(job.get('answer_scope',job['host']),field['label'],field.get('options',[])))
+            scope=job.get('answer_scope',job['host'])
+            if prov.get('page_plan'):
+                cached=page_cached(store,scope,field,{**job,'previous_answers':package['answers'][:index]},
+                                   version=prov['page_plan'])
+            else:
+                cached=store.writing_answer(scope,field['label'],field.get('options',[]))
             if cached!={'value':answer['value'],'provenance':prov}:raise Blocked('unsupported_or_stale_sample')
             continue
         if "template_id" in prov:

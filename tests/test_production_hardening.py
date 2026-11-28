@@ -18,7 +18,10 @@ def test_unchanged_discovery_hold_does_not_repeat_events_or_retry_count(store):
     assert dict(store.db.execute('SELECT * FROM job_holds').fetchone())==before
     assert [tuple(row) for row in store.db.execute("SELECT * FROM events WHERE kind IN ('blocked','job_held')")]==events
     source_result(store,'lv:acme',[{**job,'title':'Staff Product Designer'}])
-    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind IN ('blocked','job_held')").fetchone()[0]==4
+    # The posting changed, so its hold is re-recorded; the job's unchanged
+    # blocked status is not logged again.
+    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='job_held'").fetchone()[0]==2
+    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='blocked'").fetchone()[0]==1
 
 
 @pytest.mark.parametrize('feature',['gmail_reports','gmail_verification','gmail_feedback'])
@@ -57,3 +60,16 @@ def test_discovery_backoff_skips_recent_failure_and_success_releases_it(store,mo
     row=store.db.execute('SELECT status,payload FROM sources').fetchone()
     assert row['status']=='ok' and json.loads(row['payload'])['failure_count']==0
     assert json.loads(row['payload'])['last_success']
+
+
+def test_repeated_screening_eligibility_hold_is_recorded_once(store, job):
+    from hireme.job_holds import hold
+    store.upsert_job(job)
+    for _ in range(4):
+        store.block(job['id'],'role_mismatch')
+        hold(store,job,'role_mismatch',stage='screening')
+    counts=dict(store.db.execute("SELECT kind,COUNT(*) FROM events WHERE kind IN ('blocked','job_held') GROUP BY kind").fetchall())
+    assert counts=={'blocked':1,'job_held':1}
+    # A different reason is a real change and is recorded.
+    store.block(job['id'],'expired_posting');hold(store,job,'expired_posting',stage='screening')
+    assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='job_held'").fetchone()[0]==2

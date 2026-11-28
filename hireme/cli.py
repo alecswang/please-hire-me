@@ -11,7 +11,20 @@ from .store import Store,worker_lock
 from .util import Blocked
 
 REPO=Path(__file__).resolve().parent.parent
-DEFAULT_ROOT=Path.home()/'.local/share/please-hire-me'
+LEGACY_ROOT=Path.home()/'.local/share/please-hire-me'
+# The managed local deployment keeps the live ledger here; prefer it so a bare
+# `hireme status` reads the history the scheduled worker writes.
+MANAGED_ROOT=Path.home()/'.local/share/please-hire-me-local/applicant'
+
+
+def default_root():
+    configured=os.environ.get('HIREME_DATA_DIR')
+    if configured:return Path(configured).expanduser()
+    if (MANAGED_ROOT/'ledger.sqlite3').is_file():return MANAGED_ROOT
+    return LEGACY_ROOT
+
+
+DEFAULT_ROOT=default_root()
 
 
 def dashboard_port(value):
@@ -51,7 +64,11 @@ def main(argv=None):
         command.add_argument('--json',action='store_true',help='Output JSON (the default)')
     sub.add_parser('model-probe',help='Make one synthetic structured inference request; consumes model allowance')
     p=sub.add_parser('import-material');p.add_argument('path',type=Path);p.add_argument('--kind',choices=['writing_sample','cover_letter','context'],required=True)
-    p=sub.add_parser('import-resume');p.add_argument('path',type=Path);p.add_argument('--transcript',action='store_true')
+    p=sub.add_parser('import-resume');p.add_argument('path',type=Path)
+    document=p.add_mutually_exclusive_group()
+    document.add_argument('--transcript',action='store_const',const='transcript',dest='document_kind',default='resume')
+    document.add_argument('--research',action='store_const',const='research_resume',dest='document_kind',
+                          help='Use this résumé as the tailoring reference for research roles')
     p=sub.add_parser('gmail');p.add_argument('action',choices=['import-client','connect','status','check','sync-feedback','scan-applications','receipt-candidates','disconnect']);p.add_argument('path',type=Path,nargs='?')
     p.add_argument('--cursor',default='',help='Continue a read-only receipt-candidate page')
     p.add_argument('--company',help='Limit a past-application scan to one company');p.add_argument('--restart',action='store_true',help='Restart a past-application scan across all matching historical mail')
@@ -70,6 +87,8 @@ def main(argv=None):
     p=sub.add_parser('reports');p.add_argument('action',choices=['status','flush','preview','requeue']);p.add_argument('--id');p.add_argument('--output',type=Path)
     sub.add_parser('resume-candidates')
     p=sub.add_parser('run');p.add_argument('--no-discovery',action='store_true');p.add_argument('--prepare-only',action='store_true');p.add_argument('--limit',type=int);p.add_argument('--max-attempts',type=int);p.add_argument('--job-id',action='append',default=[])
+    p.add_argument('--wait-for-answers',type=int,default=0,metavar='SECONDS',
+                   help='Keep one selected Workday session open for dashboard answers (up to 900 seconds)')
     sub.add_parser('daemon')
     p=sub.add_parser('discover');p.add_argument('--source',choices=['all','delta','portal','list'],default='all');p.add_argument('--ats');p.add_argument('--limit',type=int)
     p=sub.add_parser('schedule');p.add_argument('action',choices=['install','uninstall','status'],default='status',nargs='?')
@@ -83,7 +102,7 @@ def main(argv=None):
     p.add_argument('--ats',action='append',choices=['lever','ashby','greenhouse','workday','other'])
     p.add_argument('--scan-mail',action='store_true');p.add_argument('--output',type=Path)
     p=sub.add_parser('revalidate-holds',help='Refresh held postings without submitting or replaying uncertain drafts')
-    p.add_argument('--ats',action='append',choices=['lever','ashby']);p.add_argument('--output',type=Path)
+    p.add_argument('--ats',action='append',choices=['lever','ashby','greenhouse','workday']);p.add_argument('--output',type=Path)
     p.add_argument('--prepare',action='store_true',help='Re-extract and verify current forms without final submission')
     p=sub.add_parser('rollout',help='Commission a staged Lever/Ashby/Greenhouse/Workday rollout against this installed code')
     p.add_argument('stage',choices=['dry_run','controlled','restricted'])
@@ -183,8 +202,11 @@ def main(argv=None):
             return 0 if result['ready'] else 1
         elif args.command=='import-resume':
             from .onboarding import import_resume
-            r=import_resume(store,args.path.expanduser(),'transcript' if args.transcript else 'resume')
-            print(json.dumps({'imported':r['hash'],'candidate_fields':sorted(r['candidates']),'next':'Confirm facts and finish setup in the dashboard'}))
+            r=import_resume(store,args.path.expanduser(),args.document_kind)
+            result={'imported':r['hash'],'candidate_fields':sorted(r['candidates'])}
+            if args.document_kind=='research_resume':result['usage']='Tailored research applications'
+            else:result['next']='Confirm facts and finish setup in the dashboard'
+            print(json.dumps(result))
         elif args.command=='resume-candidates':
             from .onboarding import model_candidates
             from .provider import ManagedProvider
@@ -327,6 +349,16 @@ def main(argv=None):
             if args.limit is not None and not 1<=args.limit<=50:raise ValueError('Limit must be 1–50')
             if args.max_attempts is not None and not 1<=args.max_attempts<=50:raise ValueError('Attempts must be 1–50')
             if args.job_id and any(not store.db.execute('SELECT 1 FROM jobs WHERE id=?',(jid,)).fetchone() for jid in args.job_id):raise ValueError('Unknown job ID')
+            if args.wait_for_answers:
+                if (not 1<=args.wait_for_answers<=900 or len(args.job_id)!=1
+                        or not args.no_discovery or args.prepare_only):
+                    raise ValueError('Choose 1–900 seconds and one live posting with --no-discovery')
+                from .application_evidence import ats_for
+                url=store.db.execute('SELECT url FROM jobs WHERE id=?',(args.job_id[0],)).fetchone()[0]
+                if ats_for(url)!='workday':raise ValueError('Waiting for answers is available for a selected Workday posting')
+                store.workday_answer_wait_seconds=args.wait_for_answers
+                store.workday_answer_wait_notice=lambda count:print(
+                    f'Workday is waiting for {count} answer(s) in the local dashboard.',file=sys.stderr,flush=True)
             print(json.dumps(cycle(store,REPO,not args.no_discovery,not args.prepare_only,args.limit,max_attempts=args.max_attempts,job_ids=set(args.job_id))))
         elif args.command=='daemon':
             from .worker import daemon
@@ -387,7 +419,7 @@ def main(argv=None):
             url=canonical_url(args.url);host=urlsplit(url).hostname
             from .workday_site import is_workday_url
             if (host not in ATS_HOSTS|PORTAL_HOSTS and not is_workday_url(url)) or not public_host(host):raise ValueError('Unapproved portal')
-            from playwright.sync_api import sync_playwright
+            from patchright.sync_api import sync_playwright
             with worker_lock(store.root,'browser'),sync_playwright() as p:
                 from .util import private_dir
                 channel=store.settings()['browser_channel']

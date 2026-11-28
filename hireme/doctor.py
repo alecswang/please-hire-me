@@ -4,6 +4,7 @@ from __future__ import annotations
 from .config import FACTS
 from .setup_status import readiness
 from .recovery import worker_status
+from .util import Blocked
 
 
 def diagnose(store, verify=False, *, checks=None):
@@ -35,11 +36,17 @@ def diagnose(store, verify=False, *, checks=None):
                'Controlled rollout: only an explicitly selected posting can be submitted; scheduled batches cannot apply.' if stage == 'controlled' else
                'Automatic submissions enabled.')
     items.append({'name': 'Submission control', 'ready': True, 'detail': control, 'action': ''})
-    items.append({'name': 'Application rollout', 'ready': True,
-                  'detail': f"{stage}; enabled ATS: {', '.join(settings['allowed_application_ats']) or 'none'}."
-                            + (' Scheduled runs only prepare drafts.' if stage == 'dry_run' else
-                               ' Scheduled submissions require a restricted rollout.' if stage == 'controlled' else ''),
-                  'action': ''})
+    from .rollout import check as check_rollout
+    rollout_detail=f"{stage}; enabled ATS: {', '.join(settings['allowed_application_ats']) or 'none'}."
+    if stage=='dry_run':rollout_detail+=' Scheduled runs only prepare drafts.'
+    if stage=='controlled':rollout_detail+=' Scheduled submissions require a restricted rollout.'
+    rollout_action=''
+    try:check_rollout(store,live=False,job_ids=())
+    except Blocked as error:
+        rollout_detail+=' '+error.detail
+        rollout_action=f'Validate this installed build and run hireme rollout {stage} for this applicant.'
+    items.append({'name': 'Application rollout', 'ready': not rollout_action,
+                  'detail': rollout_detail, 'action': rollout_action})
     return {'ready': all(item['ready'] for item in items), 'verified_login': verify,
             'checks': items, 'note': 'No model requests or applications were sent. API connectivity is checked on the first model request.'}
 

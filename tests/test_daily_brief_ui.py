@@ -7,7 +7,7 @@ from tests.dashboard_evidence import open_view
 
 @pytest.mark.parametrize('width', [320, 1440])
 def test_daily_brief_routes_and_notifications_preserve_work(dashboard, width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     with sync_playwright() as p:
         browser=p.chromium.launch()
         page=browser.new_page(viewport={'width':width,'height':1000})
@@ -62,7 +62,7 @@ def test_daily_brief_routes_and_notifications_preserve_work(dashboard, width):
 
 
 def test_notification_lifetime_pauses_for_reading_and_errors_persist(dashboard):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page()
         page.clock.install();page.goto(dashboard+'/#token=fixture-capability')
@@ -86,7 +86,7 @@ def test_notification_lifetime_pauses_for_reading_and_errors_persist(dashboard):
 def test_batch_labels_and_settings_headings_fit_without_clipping(dashboard, width):
     """Text must fit its own box, even when the document has no overflow."""
     import json
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page(viewport={'width':width,'height':1000})
         errors=[];page.on('pageerror', lambda error:errors.append(str(error)))

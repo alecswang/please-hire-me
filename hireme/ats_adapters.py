@@ -23,6 +23,59 @@ def posting_html_text(value):
     return ''.join(parser.parts).strip()
 
 
+def greenhouse_posting_text(value):
+    if not isinstance(value, str):
+        return ''
+    if re.match(r'^\s*&lt;', value, re.I):
+        value = html.unescape(value)
+    return posting_html_text(value)
+
+
+def greenhouse_posting_location(posting, description):
+    metadata = posting.get('location')
+    location = metadata.get('name') if isinstance(metadata, dict) else None
+    if not isinstance(location, str):
+        return ''
+    location = location.strip()
+    modality = location.casefold()
+    if modality == 'remote' and not posting.get('offices'):
+        nationwide = re.search(
+            r'(?im)\bthis (?:position|role|internship) is (?:fully )?remote and '
+            r'(?:can|may) be based anywhere in (?:the )?'
+            r'(?:United States(?: of America)?|U\.S(?:\.A)?\.?)[.!]?[ \t]*$', description,
+        )
+        if nationwide:
+            return 'Remote, United States'
+    flexible_site = re.fullmatch(r'flexible\s*[-–—]\s*any [^,;\n]{1,80} sites?', modality)
+    offices = posting.get('offices')
+    if not isinstance(offices, list) or not offices:
+        return location
+    locations = [office.get('location') if isinstance(office, dict) else None for office in offices]
+    if modality not in {'in-office', 'in office', 'on-site', 'onsite'} and not flexible_site:
+        if modality != 'remote' and re.fullmatch(r"[\w .’'-]+", location):
+            # A city-only display label can be expanded by its own office
+            # record. Other associated offices cannot change that label.
+            matches = {place.strip() for place in locations
+                       if isinstance(place, str) and ',' in place
+                       and place.split(',', 1)[0].strip().casefold() == modality}
+            if len(matches) == 1:
+                return next(iter(matches))
+        return location
+    if any(not isinstance(place, str) or not place.strip() for place in locations):
+        return location
+    return '; '.join(dict.fromkeys(place.strip() for place in locations))
+
+
+def ashby_remote_location(entry, location):
+    # Ashby can mark hybrid roles isRemote=True, so use workplaceType first.
+    workplace = entry.get('workplaceType')
+    remote = workplace == 'Remote' or workplace is None and entry.get('isRemote') is True
+    if remote and location and not re.search(r'\bremote\b', location, re.I):
+        return 'Remote, ' + location
+    return location
+
+
+
 def lever_posting_text(data,*,required=False):
     """Use the hosted page's HTML fields before potentially stale plain copies."""
     def section(key,plain):
@@ -74,6 +127,51 @@ class SingleStepAdapter:
         return re.split(r'\bApply for this job\b',text,maxsplit=1,flags=re.I)[0]
 
 class AshbyPostingAdapter(SingleStepAdapter):
+    def public_posting(self,job,*,checkpoint=None,deadline=None):
+        from .compensation import ashby_base_pay
+        from time import monotonic
+        from urllib.error import URLError
+        from .net import Network
+        from .util import application_identity,now
+        identity=application_identity(job['url'])
+        if identity[0]!='ashby':return None
+        _,tenant,posting_id=identity
+        try:
+            data=Network(deadline=min(deadline or float('inf'),monotonic()+15),checkpoint=checkpoint).json(
+                f'https://api.ashbyhq.com/posting-api/job-board/{tenant}?includeCompensation=true')
+        except (URLError,TimeoutError,ValueError):
+            return None
+        if not isinstance(data,dict) or not isinstance(data.get('jobs'),list):return None
+        matches=[entry for entry in data['jobs'] if isinstance(entry,dict) and
+                 str(entry.get('id','')).casefold()==posting_id]
+        if not matches:return None
+        if len(matches)!=1:raise Blocked('posting_changed_review','Conflicting official Ashby posting records')
+        entry=matches[0]
+        for key,suffix in (('jobUrl',''),('applyUrl','/application')):
+            from urllib.parse import urlsplit
+            url=entry.get(key,'')
+            if (not isinstance(url,str) or application_identity(url)!=identity
+                    or urlsplit(url).path.rstrip('/').casefold()!=f'/{tenant}/{posting_id}{suffix}'):
+                raise Blocked('posting_changed_review','The official Ashby record points to a different posting')
+        title=entry.get('title')
+        raw=entry.get('descriptionHtml')
+        body=posting_html_text(raw) if isinstance(raw,str) else entry.get('descriptionPlain')
+        if not isinstance(title,str) or not title.strip() or not isinstance(body,str) or not body.strip():return None
+        secondary=entry.get('secondaryLocations')
+        localities=[entry,*[row for row in secondary if isinstance(row,dict)]] if isinstance(secondary,list) else [entry]
+        locations=[row['location'].strip() for row in localities if isinstance(row.get('location'),str) and row['location'].strip()]
+        countries=[]
+        for row in localities:
+            address=row.get('address')
+            postal=address.get('postalAddress') if isinstance(address,dict) else None
+            country=postal.get('addressCountry') if isinstance(postal,dict) else None
+            countries.append({'US':'United States','CA':'Canada','GB':'United Kingdom'}.get(country,country) if isinstance(country,str) else None)
+        return {**job,'title':title.strip()[:500],'description':body[:100000],'_employer_posting_read':now(),
+                'compensation':ashby_base_pay(entry.get('compensation')),
+                'location':ashby_remote_location(entry,'; '.join(dict.fromkeys(locations)))[:1000] or job.get('location',''),
+                **({'employment_countries':list(dict.fromkeys(countries))} if all(isinstance(x,str) and x for x in countries) else {}),
+                **({'employment_type':entry['employmentType']} if isinstance(entry.get('employmentType'),str) else {})}
+
     def navigation(self,job,*,checkpoint=None,deadline=None):
         from urllib.parse import urlsplit
         from .util import ASHBY_TENANT
@@ -90,6 +188,110 @@ class AshbyPostingAdapter(SingleStepAdapter):
 
 class GreenhouseAdapter(SingleStepAdapter):
     version=5
+    discovered_posting_version=3
+
+    def read_discovered_posting(self,job,*,checkpoint=None,deadline=None,form_pay=False):
+        from time import monotonic
+        from urllib.error import HTTPError,URLError
+        from urllib.parse import urlsplit
+        from .net import Network
+        from .util import application_identity
+
+        identity=application_identity(job['url'])
+        if identity[0] not in {'job-boards.greenhouse.io','job-boards.eu.greenhouse.io'}:return None
+        host,board,posting_id=identity
+        if urlsplit(job['url']).path.rstrip('/')!=f'/{board}/jobs/{posting_id}':return None
+        api='boards-api.eu.greenhouse.io' if host.endswith('.eu.greenhouse.io') else 'boards-api.greenhouse.io'
+        query='questions=true' if form_pay else 'content=true'
+        try:
+            data=Network(deadline=min(deadline or float('inf'),monotonic()+15),checkpoint=checkpoint).json(
+                f'https://{api}/v1/boards/{board}/jobs/{posting_id}?{query}')
+        except HTTPError as error:
+            if error.code in {404,410}:
+                raise Blocked('expired_posting','The official Greenhouse posting is no longer published') from None
+            return None
+        except Blocked as error:
+            if error.reason!='network_error':raise
+            return None
+        except (URLError,TimeoutError,ValueError):return None
+        if not isinstance(data,dict):return None
+        if str(data.get('id'))!=posting_id:
+            raise Blocked('posting_changed_review','The official Greenhouse response refers to a different requisition')
+        target=data.get('absolute_url')
+        if not isinstance(target,str):return None
+        published=urlsplit(target)
+        if not (published.hostname or '').endswith('.greenhouse.io'):return None
+        if application_identity(target)!=identity or published.path.rstrip('/')!=f'/{board}/jobs/{posting_id}':
+            raise Blocked('posting_changed_review','The official Greenhouse link refers to a different requisition')
+        title,content=data.get('title'),data.get('content')
+        if not isinstance(title,str) or not title.strip() or not isinstance(content,str):return None
+        body=greenhouse_posting_text(content)
+        if not body:return None
+        location=greenhouse_posting_location(data,body)
+        verified={**job,'title':title.strip()[:500],'description':body[:100000],
+                  'location':location[:1000] or job.get('location',''),
+                  '_greenhouse_internal_job_id':data.get('internal_job_id')}
+        if form_pay:
+            from .compensation import greenhouse_form_hourly_rate
+            from .util import now
+            verified['_greenhouse_form_pay_checked']=now()
+            verified['_greenhouse_form_hourly_rate']=greenhouse_form_hourly_rate(
+                {**verified,'location':location},data.get('questions'))
+        return verified
+
+    def check_public_questions(self,job,*,checkpoint=None,deadline=None,facts=None,settings=None):
+        from urllib.error import URLError
+        from .field_context import availability_conflict
+        from .net import Network
+        from .util import application_identity
+        identity=application_identity(job['url'])
+        if identity[0] not in {'job-boards.greenhouse.io','job-boards.eu.greenhouse.io'}:return
+        host,board,posting_id=identity
+        api='boards-api.eu.greenhouse.io' if host.endswith('.eu.greenhouse.io') else 'boards-api.greenhouse.io'
+        # The stored rate only selects a candidate. The same public form must
+        # still disclose the rate before the browser can proceed.
+        recheck_pay=job.get('_greenhouse_form_hourly_rate') is not None
+        without_form_pay={**job,'_greenhouse_form_hourly_rate':None} if recheck_pay else None
+        try:data=Network(checkpoint=checkpoint,deadline=deadline).json(f'https://{api}/v1/boards/{board}/jobs/{posting_id}?questions=true')
+        except Blocked as error:
+            if error.reason!='network_error':raise
+            return without_form_pay # The rendered form still gets the availability check.
+        except (URLError,TimeoutError,ValueError):return without_form_pay
+        if not isinstance(data,dict) or str(data.get('id'))!=posting_id:return without_form_pay
+        if isinstance(data.get('title'),str) and data['title'].strip():
+            job={**job,'title':data['title'].strip()}
+        verified=None
+        for item in (data.get('questions') or []):
+            if not isinstance(item,dict) or item.get('required') is not True or not isinstance(item.get('label'),str):continue
+            description=item.get('description')
+            field={'label':item['label'],'help_text':posting_html_text(description) if isinstance(description,str) else ''}
+            if availability_conflict(field,job):
+                if facts and facts.get('advertised_internship_dates',{}).get('value')=='Yes':
+                    from .application_preferences import stale_internship_cohort
+                    from .util import now
+                    if verified is None:
+                        verified=self.read_discovered_posting(job,checkpoint=checkpoint,deadline=deadline)
+                    controls=item.get('fields')
+                    if verified and isinstance(controls,list) and len(controls)==1 and isinstance(controls[0],dict):
+                        choices=controls[0].get('values')
+                        verified={**verified,'_employer_posting_read':now()}
+                        if isinstance(choices,list) and all(isinstance(choice,dict) and isinstance(choice.get('label'),str) for choice in choices):
+                            field['options']=[choice['label'] for choice in choices]
+                            if stale_internship_cohort(field,verified,facts,settings or {}):continue
+                raise Blocked('posting_question_conflict',f"{job['title']} — {item['label'].strip()}")
+        if recheck_pay:
+            from .compensation import greenhouse_form_hourly_rate
+            from .util import now
+            target=data.get('absolute_url'); body=data.get('content')
+            if (not isinstance(target,str) or application_identity(target)!=identity
+                    or not isinstance(body,str) or not (body:=greenhouse_posting_text(body))):
+                return without_form_pay
+            verified=verified or {**job,'description':body[:100000]}
+            location=greenhouse_posting_location(data,body)
+            rate=greenhouse_form_hourly_rate({**verified,'location':location},data.get('questions'))
+            return {**verified,'location':location,'_greenhouse_form_pay_checked':now(),
+                    '_greenhouse_form_hourly_rate':rate}
+        return verified
     def navigation(self,job,*,checkpoint=None,deadline=None):
         # Roblox always redirects its board URL to a custom careers site.
         from urllib.parse import urlsplit

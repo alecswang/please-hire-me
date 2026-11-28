@@ -149,7 +149,7 @@ def _chromium_launches(binary):
     # Bound the driver's startup and shutdown as well as the browser launch.
     probe = '''
 import sys
-from playwright.sync_api import sync_playwright
+from patchright.sync_api import sync_playwright
 
 with sync_playwright() as browser:
     context = browser.chromium.launch_persistent_context(

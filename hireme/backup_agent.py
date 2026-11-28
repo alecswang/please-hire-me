@@ -204,16 +204,18 @@ def prune_verified(config, *, clock=None):
         if age>14*86400:path.unlink();metadata.unlink()
 
 
-def _notify():
+def _notify(message=None, *, sound=False):
+    """Desktop notification. The message is passed as data (argv), never as script."""
+    message=' '.join(str(message or 'Check the private operations status for your worker.').split())[:240]
     if sys.platform=='darwin':
-        subprocess.run(['/usr/bin/osascript','-e',
-            'display notification "Check the private operations status for your worker." with title "please-hire-me needs attention"'],
-            capture_output=True,timeout=10,check=True)
+        script=('on run argv\n display notification (item 1 of argv) with title "please-hire-me needs attention"'
+                +(' sound name "Glass"' if sound else '')+'\nend run')
+        subprocess.run(['/usr/bin/osascript','-e',script,'--',message],capture_output=True,timeout=10,check=True)
     elif sys.platform=='linux':
         import shutil
         binary=shutil.which('notify-send')
         if not binary:raise ValueError('Desktop notifications are unavailable')
-        subprocess.run([binary,'please-hire-me needs attention','Check your private worker dashboard.'],capture_output=True,timeout=10,check=True)
+        subprocess.run([binary,'--','please-hire-me needs attention',message],capture_output=True,timeout=10,check=True)
 
 
 def run_agent(config_path, *, force=False):

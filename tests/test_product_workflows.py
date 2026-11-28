@@ -24,7 +24,7 @@ def launch_workflow_fixture(root,repo,port,job):
 @pytest.mark.parametrize('open_before_release',[False,True])
 @pytest.mark.parametrize('late_script',[False,True])
 def test_feedback_initialization_does_not_depend_on_snapshot_script_order(store,job,package,open_before_release,late_script):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     from tests.test_dashboard import pause_first_request
     application=store.prepare(job,package);store.begin_submit(application);store.finish(application,'unknown')
     store.update_settings({'live_enabled':False,'gmail_feedback':True})
@@ -64,7 +64,7 @@ def test_feedback_initialization_does_not_depend_on_snapshot_script_order(store,
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_tailored_resume_and_recruiting_review_workflow(store,job,package,tmp_path,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     application=store.prepare(job,package);store.begin_submit(application);store.finish(application,'unknown')
     store.update_settings({'live_enabled':False,'tailored_resumes':True,'gmail_feedback':True})
     store.put_history_entry('employment',{'organization':'Previous Employer','title':'Software Intern',

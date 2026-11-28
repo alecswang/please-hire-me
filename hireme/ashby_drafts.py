@@ -9,7 +9,7 @@ from urllib.parse import urlsplit,parse_qsl
 from .util import ASHBY_TENANT, Blocked, digest, textarea_value
 
 # Reevaluate only Ashby draft mapping holds when this reviewed protocol changes.
-VERSION = 6
+VERSION = 7
 
 # Reviewed public ApiSetFormValue operation, including its read-only fragments.
 # A vendor query change needs review instead of granting another mutation.
@@ -233,7 +233,7 @@ class AshbyDraft:
                     or not isinstance(data['query'],str)
                     or hashlib.sha256(re.sub(r'\s+','',data['query']).encode()).hexdigest()!=LOCATION_QUERY):return
             variables=data['variables']
-            if (not isinstance(variables,dict) or set(variables)!={'text','locationTypes'}
+            if (not isinstance(variables,dict) or set(variables) not in ({'text'},{'text','locationTypes'})
                     or not isinstance(variables['text'],str) or len(variables['text'])>500):return
             result=response.json()
             if result.get('errors'):return
@@ -241,7 +241,9 @@ class AshbyDraft:
             if not isinstance(suggestions,list) or len(suggestions)>100:return
             # Keep each lookup's type filter: a city answer cannot borrow a
             # provider ID returned exclusively by a country-only widget.
-            types=json.dumps(variables['locationTypes'],sort_keys=True)
+            # Unfiltered controls omit the optional variable. Match them only
+            # to unfiltered form metadata, just like an explicit null filter.
+            types=json.dumps(variables.get('locationTypes'),sort_keys=True)
             choices=self.locations.setdefault(types,{})
             for suggestion in suggestions:
                 name=suggestion.get('name');path=suggestion.get('geoLocationPath')

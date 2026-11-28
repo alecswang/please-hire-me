@@ -47,10 +47,29 @@ def remember_nonce(agent,request,data):
         agent.account_tokens[(site.host,site.site)]=value
 
 
+def _authorized_readback(agent):
+    from .workday_site import HOST
+    attempt=getattr(agent,'workday_readback_attempt',None)
+    if (not attempt or not HOST.fullmatch(agent.job.get('host',''))
+            or getattr(agent,'operation',None) is not None):
+        return False
+    app=agent.store.application_record(attempt)
+    if not app or app['job_id']!=agent.job['id'] or app['state']!='unknown':
+        return False
+    row=agent.store.db.execute("SELECT target FROM draft_operations WHERE job_id=? AND operation='ui:submit' AND state='unknown'",
+                               (agent.job['id'],)).fetchone()
+    if not row:
+        return False
+    target=json.loads(row['target'])
+    return (target.get('profile_binding')==getattr(agent,'binding',None)
+            and bool(re.fullmatch('[a-f0-9]{64}',target.get('remote_application_hash') or '')))
+
+
 class SigninBoundary:
     """Permit account access for readback while application writes stay fenced."""
     def __init__(self,agent):
         self.store=agent.store;self.job=dict(agent.job)
+        self.agent=agent
         self.generation=self.store.control_generation()
         current=self.store.settings()
         self.settings={key:current.get(key) for key in SETTINGS}
@@ -61,7 +80,7 @@ class SigninBoundary:
 
     def check(self):
         self.store.checkpoint();current=self.store.settings()
-        if (self.generation!=self.store.control_generation() or not current['live_enabled']
+        if (self.generation!=self.store.control_generation() or not (current['live_enabled'] or _authorized_readback(self.agent))
                 or not current['employer_accounts']
                 or any(current.get(key)!=value for key,value in self.settings.items())):
             raise Blocked('paused','Account sign-in approval changed before transport')
@@ -134,6 +153,11 @@ class AuthGrant:
             if isinstance(self.request_guid,str) and isinstance(guid,str):
                 if self.request_guid!=guid:return
             elif self.request_signature[2]!=hashlib.sha256(request.post_data_buffer or b'').hexdigest():return
+            if self.kind=='register' and response.status==303:
+                # Workday may redirect after the POST. The redirect carries no
+                # confirmation; use the exact tenant's authenticated mail.
+                self.status=response.status
+                return
             phase='response_body';raw=response.body()
             if len(raw)>2*1024*1024:return
             try:data=json.loads(raw)
@@ -166,7 +190,8 @@ def _checkpoint(agent):
 
 def _checkpoint_page(agent):
     agent.store.checkpoint()
-    if not agent.store.settings()['live_enabled'] or not agent.store.settings()['employer_accounts']:
+    settings=agent.store.settings()
+    if not (settings['live_enabled'] or _authorized_readback(agent)) or not settings['employer_accounts']:
         raise Blocked('account_automation_disabled')
     site=site_for_url(agent.job['url']);parsed=urlsplit(agent.page.url)
     if parsed.scheme!='https' or parsed.hostname!=site.host or parsed.port not in (None,443):raise Blocked('unexpected_redirect')
@@ -284,6 +309,8 @@ def _submit(agent,kind,credential,key):
         if grant.used and _settle_owned(agent,key,grant):return grant
         _state(agent.store,key,'uncertain','workday_account_operation_uncertain',
                {'operation':kind,'dispatched':grant.used,'http_status':grant.status,'result':grant.result})
+        if not grant.used:
+            raise Blocked('workday_account_request_not_sent','The account control did not dispatch an approved Workday request')
         raise Blocked('account_result_uncertain','Workday did not acknowledge the account operation; another creation is held')
     except Blocked as error:
         row=agent.store.db.execute('SELECT state FROM employer_accounts WHERE id=?',(key,)).fetchone()
@@ -326,7 +353,7 @@ def _settle_owned(agent,key,grant):
     return True
 
 
-def _activate(agent,key,return_url,*,link=None):
+def _activate(agent,key,return_url,*,link=None,recover_registration=False):
     from .workday_account_mail import find_activation
     boundary=SigninBoundary(agent)
     since=_since(agent.store,key)
@@ -336,6 +363,9 @@ def _activate(agent,key,return_url,*,link=None):
         link=link or find_activation(agent.store,agent.job,since,'workday-account:'+key)
         if link:
             boundary.check()
+            if recover_registration:
+                agent.store.event('workday_account_registration_mail_verified',key,{
+                    'basis':'fresh_authenticated_activation_mail','registration_retried':False})
             _state(agent.store,key,'activating','workday_account_activation_intent',{})
             try:
                 boundary.check()
@@ -356,42 +386,66 @@ def _activate(agent,key,return_url,*,link=None):
     raise Blocked('account_verification_pending','Waiting for the employer account activation email; creation will not be repeated')
 
 
-def _recover_registration_mail(agent,key,return_url):
-    """An authenticated activation email can settle a lost registration reply.
-
-    This does not retry registration, an activation, or a credential POST.
-    Missing mail leaves the original uncertainty untouched.
-    """
-    row=agent.store.db.execute('SELECT state FROM employer_accounts WHERE id=?',(key,)).fetchone()
-    if not row or row['state']!='uncertain':return False
-    if agent.store.db.execute("SELECT 1 FROM events WHERE subject=? AND (kind='workday_account_activation_intent' OR kind='workday_account_write_dispatched' AND json_extract(detail,'$.operation')='login') LIMIT 1",(key,)).fetchone():return False
-    latest=agent.store.db.execute("SELECT detail FROM events WHERE subject=? AND kind='workday_account_operation_uncertain' ORDER BY seq DESC LIMIT 1",(key,)).fetchone()
+def _registration_uncertainty(store,key):
+    """Return evidence for the one registration that may still be activated."""
+    row=store.db.execute('SELECT state FROM employer_accounts WHERE id=?',(key,)).fetchone()
+    if not row or row['state']!='uncertain':return None
+    if store.db.execute("SELECT 1 FROM events WHERE subject=? AND kind IN ('workday_account_activation_intent','account_signin_intent') LIMIT 1",(key,)).fetchone():return None
+    if not store.db.execute("SELECT 1 FROM events WHERE subject=? AND kind='account_creation_intent' LIMIT 1",(key,)).fetchone():return None
+    latest=store.db.execute("SELECT detail FROM events WHERE subject=? AND kind='workday_account_operation_uncertain' ORDER BY seq DESC LIMIT 1",(key,)).fetchone()
     try:data=json.loads(latest['detail']) if latest else {}
-    except (ValueError,TypeError):return False
-    if data.get('operation')!='register' or data.get('dispatched') is not True:return False
-    if not agent.store.db.execute("SELECT 1 FROM events WHERE subject=? AND kind='workday_account_write_dispatched' AND json_extract(detail,'$.operation')='register' LIMIT 1",(key,)).fetchone():return False
+    except (ValueError,TypeError):return None
+    if not isinstance(data,dict) or data.get('operation')!='register' or data.get('dispatched') is not True:return None
+    if not store.db.execute("SELECT 1 FROM events WHERE subject=? AND kind='workday_account_write_dispatched' AND json_extract(detail,'$.operation')='register' LIMIT 1",(key,)).fetchone():return None
+    if store.db.execute("SELECT 1 FROM events WHERE subject=? AND kind='workday_account_write_dispatched' AND json_extract(detail,'$.operation')='login' LIMIT 1",(key,)).fetchone():return None
+    return data
+
+
+def registration_mail_recovery_available(store,job):
+    """Permit an explicitly selected run to look for activation mail."""
+    try:site=site_for_url(job['url'])
+    except (KeyError,ValueError):return False
+    settings=store.settings()
+    if not (settings['adaptive_browser'] and settings['employer_accounts'] and settings['gmail_verification']):return False
+    key=account_key('https://'+site.host,site.tenant)
+    if not _registration_uncertainty(store,key):return False
+    from .workday_account_mail import MAX_AGE
+    return 0<=time.time()-_since(store,key)<=MAX_AGE
+
+
+def _recover_registration_mail(agent,key,return_url,*,wait_for_redirect_mail=False):
+    """Settle a lost reply only through fresh authenticated activation mail."""
+    evidence=_registration_uncertainty(agent.store,key)
+    if not evidence:return False
+    if wait_for_redirect_mail and evidence.get('http_status')==303:
+        _activate(agent,key,return_url,recover_registration=True)
+        return True
     boundary=SigninBoundary(agent)
     from .workday_account_mail import find_activation
     link=find_activation(agent.store,agent.job,_since(agent.store,key),'workday-account:'+key)
     if not link:return False
     boundary.check()
-    agent.store.event('workday_account_registration_mail_verified',key,{
-        'basis':'fresh_authenticated_activation_mail','registration_retried':False})
-    _activate(agent,key,return_url,link=link)
+    _activate(agent,key,return_url,link=link,recover_registration=True)
     return True
 
 
-def authenticate(agent,*,reconcile=False):
+def authenticate(agent,*,reconcile=False,readback_attempt=None):
     """Called only after exact posting verification and applicant eligibility."""
+    if readback_attempt:
+        agent.workday_readback_attempt=readback_attempt
+        if not reconcile or not _authorized_readback(agent):
+            raise Blocked('account_blocked','The application attempt cannot authorize a readback sign-in')
     _checkpoint(agent)
     if agent.preparing or not getattr(agent,'account_posting_verified',False):raise Blocked('account_blocked')
     if getattr(agent,'workday_account_attempted',False):raise Blocked('account_blocked','The account flow did not establish the confirmed applicant session')
     agent.workday_account_attempted=True
     from . import workday_account_policy as policy
     site=site_for_url(agent.job['url']);key=account_key('https://'+site.host,site.tenant)
-    credential=policy.credentials(agent.store,agent.job,create=True)
     return_url=agent.page.url
     row=agent.store.db.execute('SELECT state FROM employer_accounts WHERE id=?',(key,)).fetchone()
+    if readback_attempt and (not row or row['state']!='confirmed'):
+        raise Blocked('account_blocked','Readback sign-in requires an existing confirmed account')
+    credential=policy.credentials(agent.store,agent.job,create=not readback_attempt)
     if row and _owned(agent,key):return True
     if row and not reconcile and _recover_registration_mail(agent,key,return_url):
         if _owned(agent,key):return True
@@ -420,7 +474,16 @@ def authenticate(agent,*,reconcile=False):
         if grant.result=='owner_verified':return True
         if not _owned(agent,key):raise Blocked('account_identity_unconfirmed')
         return True
-    if row and row['state'] in {'uncertain','creating','signing_in','activating','rejected'}:
+    if row and row['state']=='rejected':
+        raise Blocked('workday_account_rejected_review','The employer previously rejected an account operation. Verify sign-in with the employer.')
+    if row and row['state']=='uncertain':
+        last=agent.store.db.execute("SELECT detail FROM events WHERE subject=? AND kind='workday_account_operation_uncertain' ORDER BY seq DESC LIMIT 1",(key,)).fetchone()
+        try:details=json.loads(last['detail']) if last else {}
+        except (ValueError,TypeError):details={}
+        if (isinstance(details,dict) and details.get('operation') in {'login','register'}
+                and details.get('dispatched') is False):
+            raise Blocked('workday_account_request_not_sent','The recorded Workday account operation did not dispatch. Verify sign-in before continuing.')
+    if row and row['state'] in {'uncertain','creating','signing_in','activating'}:
         raise Blocked('account_result_uncertain','The existing account operation needs verification; another creation is held')
     if row and row['state']=='activation_pending':
         _activate(agent,key,return_url)
@@ -432,7 +495,8 @@ def authenticate(agent,*,reconcile=False):
             _navigate_control(agent,'createAccountLink','Create Account')
         try:grant=_submit(agent,'register',credential,key)
         except Blocked as error:
-            if error.reason!='account_result_uncertain' or not _recover_registration_mail(agent,key,return_url):raise
+            if error.reason!='account_result_uncertain' or not _recover_registration_mail(
+                    agent,key,return_url,wait_for_redirect_mail=True):raise
             grant=None
         if grant and grant.result=='owner_verified':return True
         if _owned(agent,key):return True

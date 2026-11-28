@@ -1,6 +1,7 @@
+import json
 import pytest
 from hireme.answers import resolve, validate_package
-from hireme.page_answers import plan, cached
+from hireme.page_answers import plan, cached, cache_key
 from hireme.util import Blocked,digest
 from hireme.provider import ClaudeProvider
 
@@ -49,6 +50,48 @@ def test_duplicate_wording_has_independent_section_caches(store,job,package):
     validate_package(store,job,package)
 
 
+def test_same_title_and_question_keep_separate_posting_answers(store,job,package):
+    later_job={**job,'id':digest('another-posting'),'url':job['url']+'-2',
+               'description':'Build TypeScript applications for a different team.'}
+    tid=store.put_template('project','I built a solver and a medical chart.')
+    f=field('Which project would you like to share?')
+    first,_=plan(store,job['host'],[f],[],[(f,'missing_fact')],Planner('The solver.',tid),job)
+    later,_=plan(store,job['host'],[f],[],[(f,'missing_fact')],Planner('The medical chart.',tid),later_job)
+    assert cached(store,job['host'],f,job)['value']=='The solver.'
+    assert cached(store,job['host'],f,later_job)['value']=='The medical chart.'
+    package.update(answers=first,steps=[],facts_hash=digest(store.facts()))
+    validate_package(store,job,package)
+    validate_package(store,later_job,{**package,'job_id':later_job['id'],'url':later_job['url'],'answers':later})
+
+
+def test_legacy_package_validates_against_its_original_cache_version(store,job,package):
+    tid=store.put_template('project','I built a calculator and a calendar.')
+    f=field('Which project would you like to share?')
+    current,_=plan(store,job['host'],[f],[],[(f,'missing_fact')],Planner('A calculator.',tid),job)
+    previous={**current[0],'provenance':{**current[0]['provenance'],'page_plan':3}}
+    store.db.execute('INSERT INTO writing_answers VALUES(?,?,?)',(
+        cache_key(job['host'],f,job,version=3),previous['value'],json.dumps(previous['provenance'])))
+    current,_=plan(store,job['host'],[f],[],[(f,'missing_fact')],Planner('A calendar.',tid),job)
+    assert cached(store,job['host'],f,job)['value']=='A calendar.'
+    package.update(answers=[previous],steps=[],facts_hash=digest(store.facts()))
+    validate_package(store,job,package)
+
+
+def test_total_compensation_requires_a_confirmed_answer(store,job,package):
+    tid=store.put_template('project','I built a calculator.')
+    f=field('Desired Total Compensation?')
+    provider=Planner('250000',tid)
+    answers,pending=plan(store,job['host'],[f],[],[(f,'missing_fact')],provider,job)
+    assert not answers and pending and provider.calls==0
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],f,context=job)
+    store.put_facts({'salary':'Flexible. Open to the advertised compensation.'})
+    answer=resolve(store,job['host'],f,context=job)
+    assert answer['value']=='Flexible. Open to the advertised compensation.'
+    assert answer['provenance']['fact_key']=='salary'
+    validate_package(store,job,{**package,'answers':[answer],'steps':[],'facts_hash':digest(store.facts())})
+
+
 @pytest.mark.parametrize('bad',['unlisted','unknown_source','unknown_field','duplicate'])
 def test_invalid_page_plan_cannot_become_an_answer(store,job,bad):
     tid=store.put_template('experience','I can work full-time onsite during summer 2027.')
@@ -80,6 +123,37 @@ def test_country_or_location_sponsorship_reuses_fact_with_country_scope(store,jo
     answer=resolve(store,job['host'],f,context={**job,'location':'Chicago, IL'})
     assert answer['value']=='No'
     with pytest.raises(Blocked):resolve(store,job['host'],f,context={**job,'location':'Toronto, Canada'})
+
+
+def test_country_for_the_position_uses_only_confirmed_local_authorization(store,job):
+    question=field('Are you authorized to work lawfully in the country for the position in which you are applying within Fixture?',
+                   ['Yes','No'])
+    store.put_facts({'work_authorized_us':'Yes'})
+    us_job={**job,'location':'Sunnyvale, California, United States'}
+    answer=resolve(store,job['host'],question,context=us_job)
+    assert answer['value']=='Yes' and answer['provenance']['fact_key']=='work_authorized_us'
+    for context in ({**job,'location':'Toronto, Canada'}, {**us_job,'employment_countries':['United States','Canada']}):
+        with pytest.raises(Blocked,match='missing_fact'):
+            resolve(store,job['host'],question,context=context)
+
+
+@pytest.mark.parametrize('label,help_text',[
+    ('If you have a current work authorization/status, when does it expire? (Please enter N/A if you do not require work authorization.)',''),
+    ('If applicable, please list any extension options for your current work authorization status.',
+     'Please enter N/A if you do not require work authorization.'),
+])
+def test_visa_expiry_or_extension_uses_explicit_us_citizen_fallback(store,job,label,help_text):
+    question={'label':label,'help_text':help_text,'type':'text','required':True,'options':[]}
+    store.put_facts({'citizenship':'United States','work_authorized_us':'Yes','needs_sponsorship':'No'})
+    us={**job,'location':'Chicago, IL'}
+    answer=resolve(store,job['host'],question,context=us)
+    assert answer['value']=='N/A'
+    assert answer['provenance']['citizenship_revision']==store.facts()['citizenship']['revision']
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],question,context={**job,'location':'Toronto, Canada'})
+    store.put_facts({'temporary_work_authorization':'Yes'})
+    with pytest.raises(Blocked,match='mapping_review'):
+        resolve(store,job['host'],question,context=us)
 
 
 def test_independent_page_review_rejects_unsupported_inference():
@@ -168,11 +242,48 @@ def test_direct_applicant_verification_is_never_filled_by_the_model(store,job):
     assert planner.calls==0
 
 
+def test_optional_writing_waits_when_a_required_answer_needs_the_applicant(store,job):
+    availability=field('Have you ever been debarred by the U.S. FDA or excluded by the OIG?')
+    optional=field('Which project should we look at?',type='url')
+    optional['required']=False
+    provider=Planner('https://puzzle.example.test/')
+    pending=[(availability,'missing_fact'),(optional,'missing_fact')]
+    assert plan(store,job['host'],[availability,optional],[],pending,provider,job)==([],pending)
+    assert provider.calls==0
+
+    store.put_template('project','I shipped Puzzle Lab at https://puzzle.example.test/.')
+    required=field('Which work sample can we look at?',type='url')
+    answers,remaining=plan(store,job['host'],[availability,optional,required],[],
+                           [*pending,(required,'missing_fact')],provider,job)
+    assert [answer['field'] for answer in answers]==[required]
+    assert remaining==pending and provider.calls==1
+
+
+@pytest.mark.parametrize('widget',['radio','checkbox-group'])
+def test_start_choice_uses_the_whole_advertised_summer_period(store,job,widget):
+    from hireme.field_context import protected_from_model
+
+    options=['Monday, May 31st, 2027','Monday, June 7th, 2027']
+    question=field('What would be your preferred start date? Please select one of the two options below (or both, if you’re available for either).',
+                   options,type=widget)
+    context={**job,'description':'Length of program: 10–12 weeks (Summer 2027 roughly June through August).'}
+    store.put_facts({'internship_start':'2027-05-14','internship_end':'2027-08-25'})
+    assert protected_from_model(question)
+    assert protected_from_model(field('Are you applying for more than one internship at Fixture? If so, why?'))
+    answer=resolve(store,job['host'],question,context=context)
+    assert answer['value']==options[0] and answer['provenance']['summer_start_dates']['maximum_weeks']==12
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],question,context={**context,'description':'Summer 2027 internship.'})
+    store.put_facts({'internship_end':'2027-09-02'})
+    with pytest.raises(Blocked,match='missing_fact'):
+        resolve(store,job['host'],question,context=context)
+
+
 def test_browser_plans_required_gaps_before_asking_or_filling(store,monkeypatch):
     from tests.test_browser import ats,local_job
     from hireme.browser import Browser
     # Use a browser-local page; no employer traffic or final submission.
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     store.put_template('experience','I can work full-time onsite during summer 2027.')
     calls=[]
     class PageModel:

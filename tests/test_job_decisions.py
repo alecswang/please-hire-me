@@ -21,6 +21,30 @@ def test_decisions_survive_discovery_and_remove_job_from_worker(store,job,decisi
     store.check_job_decision(job['id'])
 
 
+@pytest.mark.parametrize('manual', [False, True])
+def test_greenhouse_internal_id_blocks_duplicate_attempt_across_boards(store, job, package, manual):
+    def posting(board, post_id, internal_id):
+        url = f'https://job-boards.greenhouse.io/{board}/jobs/{post_id}'
+        item = {**job, 'id': digest(url), 'url': url, 'host': 'job-boards.greenhouse.io',
+                '_greenhouse_internal_job_id': internal_id}
+        store.upsert_job(item)
+        return item
+
+    original = posting('primary-board', 80001, 1234)
+    alias = posting('other-board', 80002, 1234)
+    new_role = posting('other-board', 80003, 4321)
+    if manual:
+        store.decide_job(original['id'], 'manually_applied')
+    else:
+        attempt = store.prepare(original, {**package, 'job_id': original['id'], 'url': original['url']})
+        store.begin_submit(attempt)
+        store.finish(attempt, 'confirmed')
+
+    with pytest.raises(Blocked, match='duplicate_or_uncertain'):
+        store._check_budget(alias, store.settings())
+    store._check_budget(new_role, store.settings())
+
+
 def test_manual_application_counts_company_limits_and_undo_releases_it(store,job):
     store.update_settings({'max_per_company':1})
     store.decide_job(job['id'],'manually_applied')
@@ -29,6 +53,32 @@ def test_manual_application_counts_company_limits_and_undo_releases_it(store,job
     with pytest.raises(Blocked,match='company_limit'):store._check_budget(another,store.settings())
     store.decide_job(job['id'],'undo')
     store._check_budget(another,store.settings())
+
+
+@pytest.mark.parametrize('limit', ['company', 'daily'])
+def test_manual_application_link_aliases_use_one_budget_slot(store,job,limit):
+    store.update_settings({'target_per_day':2,'max_per_day':2 if limit=='daily' else 20,
+                           'max_per_company':2 if limit=='company' else 0})
+    base='https://jobs.ashbyhq.com/acme/'
+    first=base+'6b36ebab-a03b-480b-a1d2-353f21a0d148'
+    second=base+'28abed06-dee9-41a3-8ebd-a669ff6ced1e'
+    third=base+'27bf496f-eaf9-4f7d-a8ca-a802eb1cb949'
+
+    def posting(url):
+        row={**job,'id':digest(url),'url':url,'host':'jobs.ashbyhq.com'}
+        store.upsert_job(row)
+        return row
+
+    for url in (first, first+'/application?embed=true'):
+        store.decide_job(posting(url)['id'],'manually_applied')
+    with pytest.raises(Blocked,match='duplicate_or_uncertain'):
+        store._check_budget(posting(first+'?utm_source=other'),store.settings())
+
+    second_job=posting(second)
+    store._check_budget(second_job,store.settings())
+    store.decide_job(second_job['id'],'manually_applied')
+    with pytest.raises(Blocked,match=f'{limit}_limit'):
+        store._check_budget(posting(third),store.settings())
 
 
 def test_skip_does_not_block_other_jobs_at_same_company(store,job):
@@ -56,7 +106,7 @@ def test_decision_cannot_overwrite_submission_or_uncertainty(store,job,package,o
 def test_dashboard_manual_actions_and_filters(store,job,tmp_path):
     import multiprocessing,socket,time,urllib.request
     from hireme.server import serve
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     base=f'http://127.0.0.1:{port}'
     process=multiprocessing.Process(target=serve,args=(store.root,Path.cwd(),port),kwargs={'token':'fixture-capability'})

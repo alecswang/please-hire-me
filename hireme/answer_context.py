@@ -3,7 +3,8 @@ import re
 
 
 GENERIC_WORK_COUNTRY = re.compile(
-    r'\b(?:the )?country(?: or location)? (?:where|to which|for which|in which|of (?:the )?(?:role|position|employment))\b|\b(?:this|that) country\b|\[country\]', re.I)
+    r'\b(?:the )?country(?: or location)? (?:where|to which|for which|in which|of (?:the )?(?:role|position|employment)'
+    r'|for the (?:role|position) (?:to|for|in) which you are applying)\b|\b(?:this|that) country\b|\[country\]', re.I)
 
 
 def employment_country_question(label):

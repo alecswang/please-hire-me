@@ -9,6 +9,7 @@ import socket
 import stat
 import tempfile
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -132,6 +133,36 @@ def application_identity(url: str):
             # posting anchor avoids guessing where an underscored req ID starts.
             return ('workday-posting',host,posting[1].casefold(),posting[2])
     return ('url', normalized)
+
+
+@lru_cache(maxsize=4096)
+def application_history_key(url):
+    """Conservative grouping for duplicate detection, never navigation."""
+    identity=application_identity(url)
+    if identity[0]=='ashby':return ('ashby',identity[2])
+    if identity[0] in {'job-boards.greenhouse.io','job-boards.eu.greenhouse.io'}:
+        return ('greenhouse',*identity[1:])
+    return identity
+
+
+def application_history_keys(url, greenhouse_job_id=None):
+    """Keep existing transport identities alongside verified duplicate aliases."""
+    identity=application_history_key(url)
+    if (identity[0]=='greenhouse' and type(greenhouse_job_id) is int
+            and 0<greenhouse_job_id<=2**63-1):
+        return (identity,('greenhouse-internal',application_identity(url)[0],greenhouse_job_id))
+    host='franklintempleton.wd5.myworkdayjobs.com'
+    if host in url:
+        try:parsed=urlsplit(canonical_url(url))
+        except ValueError:return (identity,)
+        if parsed.scheme=='https' and parsed.hostname==host:
+            # Candidate Home omits the location slug. Both external sites
+            # expose the same requisition number alongside that posting.
+            franklin=re.fullmatch(r'/(?:[a-z]{2}-[A-Z]{2}/)?(?:Primary-External-1|Invitation-Only)'
+                r'/job/(?:[A-Za-z0-9._~-]+/)?[A-Za-z0-9._~-]+_(\d{6})',parsed.path)
+            if franklin and not any(part in {'.','..'} for part in parsed.path.split('/')):
+                return (identity,('workday-franklin-external',host,franklin[1]))
+    return (identity,)
 
 
 def public_host(host: str) -> bool | None:

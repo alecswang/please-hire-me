@@ -10,7 +10,7 @@ from tests.test_dashboard import launch, wait_for_dashboard
 
 @pytest.mark.parametrize('width', [320, 1440])
 def test_stalled_read_releases_refresh_and_preserves_draft(tmp_path, width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(tmp_path/'private'), str(Path.cwd()), port))
     process.start(); base = f'http://127.0.0.1:{port}'

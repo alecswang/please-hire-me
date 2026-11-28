@@ -2,6 +2,10 @@ import hashlib
 import os
 import shutil
 import pytest
+import tempfile
+
+# Never let a bare CLI default reach the managed live ledger from a test.
+os.environ['HIREME_DATA_DIR']=os.path.join(tempfile.gettempdir(),'hireme-tests-default-root')
 from hireme.store import Store
 from hireme.util import digest
 
@@ -26,7 +30,7 @@ def synthetic_applicant_seed(tmp_path_factory):
             docs=s.root/'documents';docs.mkdir();data=b'%PDF-1.4\nsynthetic test document';h=hashlib.sha256(data).hexdigest();(docs/(h+'.pdf')).write_bytes(data)
             s.db.execute('INSERT INTO documents VALUES(?,?,?)',('resume',h,h+'.pdf'))
             s.update_settings({'onboarding_complete':True,'live_enabled':True,
-                               'browser_channel':os.environ.get('HIREME_TEST_BROWSER_CHANNEL','chromium'),'headless':True})
+                               'browser_channel':os.environ.get('HIREME_TEST_BROWSER_CHANNEL','chromium'),'headless':True,'human_verification_wait_seconds':0})
         finally:
             # Closing checkpoints the WAL before any test copies the seed.
             s.close()

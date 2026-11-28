@@ -15,7 +15,7 @@ def test_source_failure_keeps_candidates(store,job):
     assert store.db.execute('SELECT status FROM sources').fetchone()[0]=='error'
 
 
-def test_greenhouse_in_office_modality_uses_published_office_location():
+def test_greenhouse_site_modalities_use_published_office_locations():
     from hireme.discovery import probe
     class Network:
         def json(self,url):
@@ -24,8 +24,55 @@ def test_greenhouse_in_office_modality_uses_published_office_location():
                  'location':{'name':'In-Office'},'offices':[{'location':'Austin, TX, United States'}]},
                 {'id':2,'title':'Software Engineer Intern','absolute_url':'https://job-boards.greenhouse.io/acme/jobs/2',
                  'location':{'name':'Remote'},'offices':[{'location':'Austin, TX, United States'}]},
+                {'id':3,'title':'Software Engineer Intern','absolute_url':'https://job-boards.greenhouse.io/acme/jobs/3',
+                 'location':{'name':'Flexible - Any Acme Site'},'offices':[
+                     {'location':'Palo Alto, CA, United States'},{'location':'Austin, TX, United States'}]},
+                {'id':4,'title':'Software Engineer Intern','absolute_url':'https://job-boards.greenhouse.io/acme/jobs/4',
+                 'location':{'name':'Flexible - Any Acme Site'},'offices':[{'name':'Main Office'}]},
             ]}
-    assert [job['location'] for job in probe(Network(),'gh','acme')]==['Austin, TX, United States','Remote']
+    assert [job['location'] for job in probe(Network(),'gh','acme')]==[
+        'Austin, TX, United States','Remote',
+        'Palo Alto, CA, United States; Austin, TX, United States','Flexible - Any Acme Site',
+    ]
+
+
+def test_greenhouse_city_label_uses_only_unique_matching_office_location():
+    from hireme.ats_adapters import greenhouse_posting_location
+
+    posting = {'location': {'name': 'Long Beach'}, 'offices': [
+        {'location': 'Folsom, California, United States'},
+        {'location': 'Long Beach, California, United States'},
+    ]}
+    assert greenhouse_posting_location(posting, '') == 'Long Beach, California, United States'
+    assert greenhouse_posting_location({**posting, 'offices': posting['offices'][:1]}, '') == 'Long Beach'
+    ambiguous = [*posting['offices'], {'location': 'Long Beach, New York, United States'}]
+    assert greenhouse_posting_location({**posting, 'offices': ambiguous}, '') == 'Long Beach'
+
+
+def test_greenhouse_remote_us_comes_from_the_employer_posting():
+    from hireme.compensation import verified_pay_minimum
+    from hireme.discovery import probe
+
+    class Network:
+        def json(self, url):
+            return {'jobs': [
+                {'id': posting_id, 'title': 'Software Engineering Intern (Summer 2027)',
+                 'absolute_url': f'https://job-boards.greenhouse.io/acme/jobs/{posting_id}',
+                 'location': {'name': 'Remote'}, 'content': description}
+                for posting_id, description in enumerate([
+                    '<p>This position is fully remote and can be based anywhere in the U.S.</p>'
+                    '<p>Compensation: $25 an hour</p>',
+                    '<p>This position is remote. We serve customers throughout the United States.</p>'
+                    '<p>Compensation: $25 an hour</p>',
+                    '<p>This position is fully remote and can be based anywhere in the U.S. or Canada.</p>'
+                    '<p>Compensation: $25 an hour</p>',
+                ], start=1)
+            ]}
+
+    jobs = probe(Network(), 'gh', 'acme')
+    assert [(job['location'], verified_pay_minimum(job, 'hour')) for job in jobs] == [
+        ('Remote, United States', 25), ('Remote', None), ('Remote', None),
+    ]
 
 
 def test_list_feed_failure_records_error_without_watermark(store):
@@ -109,9 +156,13 @@ def test_greenhouse_custom_link_uses_official_requisition():
     class Net:
         def json(self,url):
             return {'jobs':[{'id':123,'absolute_url':'https://stripe.com/jobs/123',
-                            'title':'Software Engineer Intern','location':{'name':'US'}}]}
+                            'title':'Software Engineer Intern','location':{'name':'US'},'internal_job_id':234},
+                           {'id':345,'absolute_url':'https://job-boards.greenhouse.io/stripe/jobs/999',
+                            'title':'Unverified posting','location':{'name':'US'},'internal_job_id':456}]}
     result=probe(Net(),'gh','stripe')
     assert result[0]['url']=='https://job-boards.greenhouse.io/stripe/jobs/123'
+    assert result[0]['_greenhouse_internal_job_id']==234
+    assert result[1]['_greenhouse_internal_job_id'] is None
 
 
 def test_paused_network_does_not_open_any_request(monkeypatch):

@@ -163,7 +163,7 @@ def test_pause_after_intent_stops_account_post(store,account_site,monkeypatch):
 
 @pytest.mark.parametrize('failure_stage',['fill','validation','serialization'])
 def test_secret_field_errors_are_sanitized_before_account_intent(store,account_site,monkeypatch,failure_stage):
-    from playwright.sync_api import Locator
+    from patchright.sync_api import Locator
     base,job,writes=account_site
     secret='Synthetic-error-password-only42!'
     store.update_settings({'live_enabled':False})

@@ -11,7 +11,7 @@ from tests.test_ashby_drafts import form,REQ,RENDER,DEFINITION
 @pytest.mark.parametrize('change',['none','required','name','native','form','populated'])
 def test_only_empty_native_autofill_picker_is_excluded_from_application_fields(store,change):
     from hireme.browser import SNAPSHOT,CONTROLS
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     attrs='required' if change=='required' else 'name="extra"' if change=='name' else ''
     wrapper='data-field-path="extra"' if change=='native' else ''
     html='<div class="ashby-application-form-autofill-input-root" '+wrapper+'><input type="file" '+attrs+'></div>'

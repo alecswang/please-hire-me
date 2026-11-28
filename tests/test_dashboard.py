@@ -58,7 +58,7 @@ def pause_first_request(page,pattern,pending):
 
 def assert_layout_fits_viewport(page):
     """Measure rendered layout, retaining useful diagnostics for persistent overflow."""
-    from playwright.sync_api import TimeoutError as RenderingTimeout
+    from patchright.sync_api import TimeoutError as RenderingTimeout
     try:
         page.wait_for_function('() => document.documentElement.scrollWidth <= innerWidth',timeout=2000)
     except RenderingTimeout:
@@ -212,7 +212,7 @@ def launch_worker_failure_fixture(root, repo, port, failure_mode):
 
 @pytest.mark.parametrize('failure_mode', ['initialize', 'cleanup', 'thread-start', 'cycle'])
 def test_dashboard_worker_failure_is_visible_and_retryable(store, failure_mode):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch_worker_failure_fixture, args=(str(store.root), str(Path.cwd()), port, failure_mode)); process.start()
     base = f'http://127.0.0.1:{port}'
@@ -244,7 +244,7 @@ def test_dashboard_worker_failure_is_visible_and_retryable(store, failure_mode):
 
 @pytest.mark.parametrize('width',[320,390,1440])
 def test_dashboard_stops_preparation_without_resuming_submissions(store, job, tmp_path, width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     store.update_settings({'live_enabled': False})
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch_preparation_fixture, args=(str(store.root), str(Path.cwd()), port)); process.start()
@@ -276,7 +276,7 @@ def test_dashboard_stops_preparation_without_resuming_submissions(store, job, tm
 
 
 def test_dashboard_prepares_reviewable_drafts_while_staying_paused(store,job):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch_dashboard_preparation_fixture,args=(str(store.root),str(Path.cwd()),port));process.start()
     base=f'http://127.0.0.1:{port}'
@@ -336,7 +336,7 @@ def test_dashboard_prepares_reviewable_drafts_while_staying_paused(store,job):
 
 
 def test_find_opportunities_and_stop_without_enabling_submissions(tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.store import Store
     root = tmp_path / 'private'
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
@@ -390,7 +390,7 @@ def test_find_opportunities_and_stop_without_enabling_submissions(tmp_path):
 
 
 def test_question_pages_keep_old_employer_context_and_protect_unsaved_answers(store, job):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.util import digest
     special = store.ask(job['id'], job['host'], 'Café 100%_ question', [])
     for index in range(30): store.ask(job['id'], job['host'], f'Core prompt {index}', [])
@@ -447,7 +447,7 @@ def test_question_pages_keep_old_employer_context_and_protect_unsaved_answers(st
 
 @pytest.mark.parametrize('width', [320, 1440])
 def test_question_review_shows_employer_wording_and_safe_policy_links_before_answer(store, job, tmp_path, width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     wording = 'I confirm the application details under this policy. <img src=x onerror=window.badContext=true> ' + 'Review_this_long_employer_statement_' * 12
     field = {'label':'Information confirmation', 'type':'checkbox', 'required':True,
              'options':['Yes','No'], 'help_text':wording,
@@ -485,7 +485,7 @@ def test_question_review_shows_employer_wording_and_safe_policy_links_before_ans
 
 @pytest.mark.parametrize('width', [320, 1440])
 def test_question_review_saves_multiple_checked_choices_without_losing_a_draft(store, job, tmp_path, width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     field={'label':'Select all tools used in a classroom or lab', 'type':'checkbox-group',
            'required':True, 'options':['Docker','Kubernetes','GitHub CI','Jenkins']}
     qid=store.ask(job['id'],job['host'],field['label'],field['options'],field=field,context=job)
@@ -525,7 +525,7 @@ def test_question_review_saves_multiple_checked_choices_without_losing_a_draft(s
 
 
 def test_unresolved_outcome_pages_preserve_old_context_and_require_explicit_verification(store, job):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.util import digest
     from tests.test_outcome_ledger import insert_outcome
     store.db.execute("UPDATE jobs SET company=?,status='unknown' WHERE id=?", ('Café 100%_ Labs', job['id']))
@@ -583,7 +583,7 @@ def test_unresolved_outcome_pages_preserve_old_context_and_require_explicit_veri
 
 
 def test_outcome_evidence_loads_only_on_request_retries_and_preserves_reading_focus(store, job, package):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     aid = store.prepare(job, package); store.begin_submit(aid); store.finish(aid, 'unknown')
     store.db.execute('UPDATE applications SET confirmation=? WHERE id=?', ('<Synthetic recorded portal note>', aid))
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
@@ -620,7 +620,7 @@ def test_outcome_evidence_loads_only_on_request_retries_and_preserves_reading_fo
 
 
 def test_compact_holds_preview_opens_complete_ledger_and_keeps_controls_stable(store, job):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.util import digest
     store.db.execute("UPDATE jobs SET status='blocked',reason='captcha' WHERE id=?", (job['id'],))
     for index in range(500):
@@ -655,9 +655,41 @@ def test_compact_holds_preview_opens_complete_ledger_and_keeps_controls_stable(s
     finally: process.terminate(); process.join(5)
 
 
+def test_job_alias_shows_linked_history_without_manual_decisions(store,job,package):
+    from patchright.sync_api import expect,sync_playwright
+    from tests.test_ashby_alias_guard import marker,posting
+    confirmed=posting(store,{**job,'title':job['title']+' confirmed original'},'confirmed')
+    confirmed_alias=posting(store,{**job,'title':'Alias of confirmed posting'},'confirmed',suffix='/application')
+    aid=store.prepare(confirmed,{**package,'job_id':confirmed['id'],'url':confirmed['url']})
+    store.begin_submit(aid);store.finish(aid,'confirmed')
+    unknown=posting(store,{**job,'title':'Original uncertain posting'},'uncertain','abcdef12-1111-4111-8111-111111111111')
+    uncertain_alias=posting(store,{**job,'title':'Alias of uncertain posting'},'uncertain','abcdef12-1111-4111-8111-111111111111','/application')
+    marker(store,unknown)
+    address=socket.socket();address.bind(('127.0.0.1',0));port=address.getsockname()[1];address.close()
+    base=f'http://127.0.0.1:{port}'
+    process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
+    try:
+        wait_for_dashboard(process,base)
+        with sync_playwright() as playwright:
+            browser=playwright.chromium.launch()
+            page=browser.new_page(viewport={'width':1280,'height':900})
+            open_fixture_dashboard(page,base);open_view(page,'opportunities')
+            for width in (1280,375):
+                page.set_viewport_size({'width':width,'height':900})
+                for item,section,label in ((confirmed_alias,'confirmed','Already applied'),(uncertain_alias,'blocked','Ashby draft needs review')):
+                    page.locator('#status-filter').select_option(section)
+                    row=page.locator('#jobs tr').filter(has_text=item['title'])
+                    expect(row).to_contain_text(label)
+                    expect(row).not_to_contain_text('No attempt yet')
+                    expect(row.get_by_role('button',name='Applied manually',exact=False)).to_have_count(0)
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            browser.close()
+    finally:process.terminate();process.join(5)
+
+
 def test_model_request_budget_counts_all_providers_without_replacing_connection_drafts(store):
     from datetime import datetime, timedelta, timezone
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
     store.update_settings({'max_model_requests_per_day': 2, 'max_model_requests_per_cycle': 2})
     for provider in ('claude-cli', 'openai-api'):
@@ -709,7 +741,7 @@ def test_complete_batch_history_pages_searches_old_notes_and_retries(store,initi
                      ('old-blocked', '2000-01-01T00:00:00+00:00', None, 'blocked', 0, json.dumps({'reason': 'Café 100%_ synthetic blocker'})))
     store.db.execute('INSERT INTO model_requests(timestamp,run_id,provider) VALUES(?,?,?)',
                      ('2000-01-01T00:00:00+00:00', 'old-blocked', 'claude-cli'))
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(store.root), str(Path.cwd()), port,initial_state_delay)); process.start()
     base = f'http://127.0.0.1:{port}'
@@ -756,7 +788,7 @@ def test_complete_source_health_search_pages_retry_and_mobile_layout(store):
                          (f'source-{index:03}', 'ok', '2026-10-03T12:00:00+00:00', '', '{}'))
     store.db.execute('INSERT INTO sources VALUES(?,?,?,?,?)',
                      ('old-Café-100%_', 'error', '2000-01-01T00:00:00+00:00', '<script>synthetic timeout</script>', '{}'))
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(store.root), str(Path.cwd()), port)); process.start()
     base = f'http://127.0.0.1:{port}'
@@ -801,7 +833,7 @@ def test_complete_source_health_search_pages_retry_and_mobile_layout(store):
 
 @pytest.mark.parametrize('initial_state_delay',[0,6])
 def test_saved_posting_dialog_checks_current_saved_preferences_without_writes(store,job,initial_state_delay):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     store.update_settings({'live_enabled':False})
     before=store.snapshot()
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -846,7 +878,7 @@ def test_saved_posting_dialog_checks_current_saved_preferences_without_writes(st
 
 
 def test_dashboard_detects_missing_resume_and_reimport_preserves_fact_drafts(store,tmp_path):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     from reportlab.pdfgen import canvas
     old=store.db.execute("SELECT filename FROM documents WHERE kind='resume'").fetchone()[0]
     replacement=tmp_path/'replacement.pdf';pdf=canvas.Canvas(str(replacement));pdf.drawString(72,720,'Test Person');pdf.drawString(72,700,'Synthetic replacement resume with selectable text.');pdf.save()
@@ -928,7 +960,7 @@ def test_dashboard_capability_csrf_host_and_xss(tmp_path):
 
 def test_transcript_upload_replace_invalid_and_responsive_ui(tmp_path):
     from pypdf import PdfWriter
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.store import Store
     root=tmp_path/'private'
     store=Store(root)
@@ -1125,7 +1157,7 @@ def test_start_setup_preserves_external_worker_when_busy_before_or_during_schedu
 
 
 def test_material_upload_review_and_context_preferences(tmp_path):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     from hireme.store import Store
     root=tmp_path/'private'
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -1202,7 +1234,7 @@ def launch_wizard(root,repo,port):
 
 def test_fresh_user_guided_setup_saves_paused_and_provider_key_private(tmp_path):
     from reportlab.pdfgen import canvas
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     from hireme.store import Store
     resume=tmp_path/'resume.pdf';c=canvas.Canvas(str(resume));c.drawString(72,740,'Example Candidate');c.drawString(72,720,'candidate@synthetic.invalid');c.save()
     root=tmp_path/'fresh';sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -1259,7 +1291,7 @@ def test_fresh_user_guided_setup_saves_paused_and_provider_key_private(tmp_path)
 
 def test_workspace_real_counts_search_sort_and_mobile_navigation(store, tmp_path):
     """Exercise the redesigned ledger against persisted synthetic application states."""
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.discovery import posting
     from hireme.util import now
     from hireme.platform_connections import session_issue
@@ -1366,7 +1398,7 @@ def launch_demo(root, repo, port):
 
 
 def test_demo_is_read_only_and_export_requires_auth(tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     root = tmp_path / 'sample'
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch_demo, args=(str(root), str(Path.cwd()), port)); process.start()
@@ -1454,7 +1486,7 @@ def launch_schedule_fixture(root, repo, port):
 
 
 def test_preferences_save_unlimited_company_limits_without_resuming(store):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     store.update_settings({'live_enabled': False, 'max_per_company': 2, 'company_cooldown_days': 90})
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
@@ -1492,7 +1524,7 @@ def test_preferences_save_unlimited_company_limits_without_resuming(store):
 
 
 def test_dashboard_applies_saved_schedule_without_resuming_and_protects_drafts(store):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     store.update_settings({'live_enabled': False, 'schedule_hours': 6})
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch_schedule_fixture, args=(str(store.root), str(Path.cwd()), port)); process.start()
@@ -1527,7 +1559,7 @@ def test_dashboard_applies_saved_schedule_without_resuming_and_protects_drafts(s
 
 
 def test_unsaved_forms_survive_refresh_and_invalid_aliases_are_actionable(tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     root = tmp_path / 'private'
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(root), str(Path.cwd()), port)); process.start()
@@ -1566,7 +1598,7 @@ def test_unsaved_forms_survive_refresh_and_invalid_aliases_are_actionable(tmp_pa
 
 
 def test_company_name_editor_preserves_drafts_and_round_trips_json(tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.store import Store
     root = tmp_path / 'private'; store = Store(root)
     store.update_settings({'company_aliases': {'Acme Inc': 'Acme'}})
@@ -1616,7 +1648,7 @@ def test_company_name_editor_preserves_drafts_and_round_trips_json(tmp_path):
 
 
 def test_essential_facts_optional_toggle_and_provider_fields(tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     root = tmp_path / 'private'
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(root), str(Path.cwd()), port)); process.start()
@@ -1671,7 +1703,7 @@ def test_essential_facts_optional_toggle_and_provider_fields(tmp_path):
 
 
 def test_clearing_optional_fact_stops_reuse_and_survives_reload(store):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     store.put_facts({'preferred_name': 'Previous nickname'})
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(store.root), str(Path.cwd()), port)); process.start()
@@ -1696,7 +1728,7 @@ def test_clearing_optional_fact_stops_reuse_and_survives_reload(store):
 
 
 def test_opportunity_dialog_and_approved_wording_edits(store, job):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     store.put_template('project', 'I built a Python service and tested every deployment.')
     job['description'] += '\n' + 'Synthetic long posting text for scrolling verification. ' * 150
     store.upsert_job(job)
@@ -1741,7 +1773,7 @@ def test_opportunity_dialog_and_approved_wording_edits(store, job):
 
 
 def test_dashboard_backup_download_restores_paused_and_excludes_credentials(store, job, package, tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.backup import restore_backup
     from hireme.store import Store, worker_lock
     store.prepare(job, package)
@@ -1786,7 +1818,7 @@ def test_dashboard_backup_download_restores_paused_and_excludes_credentials(stor
 
 
 def test_full_ledger_search_and_pagination_preserve_old_evidence(store,tmp_path):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.discovery import posting
     for index in range(520):
         item = posting(f'https://jobs.lever.co/full-ledger/req-{index}', f'Company {index}', 'Software Intern', 'US', 'fixture')
@@ -1859,7 +1891,7 @@ def test_full_ledger_search_and_pagination_preserve_old_evidence(store,tmp_path)
 
 
 def test_dashboard_recovers_crashed_worker_and_refuses_live_recovery(store, job, package):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from hireme.store import worker_lock
     application = store.prepare(job, package); store.begin_submit(application)
     store.db.execute("INSERT INTO runs(id,started,status) VALUES('interrupted-run','2020-01-01T00:00:00+00:00','running')")
@@ -1893,7 +1925,7 @@ def test_dashboard_recovers_crashed_worker_and_refuses_live_recovery(store, job,
 
 
 def test_saved_answers_review_withdrawal_and_restricted_browser_storage(store, job):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     qid = store.ask(job['id'], job['host'], 'Café 100% <synthetic> question', [])
     store.answer_question(qid, 'Synthetic previously confirmed response')
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
@@ -1936,7 +1968,7 @@ def test_saved_answers_review_withdrawal_and_restricted_browser_storage(store, j
 
 
 def test_company_shortcut_preserves_preference_drafts_and_shows_dialog_errors(store, job):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(store.root), str(Path.cwd()), port)); process.start()
     base = f'http://127.0.0.1:{port}'
@@ -1995,7 +2027,7 @@ def test_company_shortcut_preserves_preference_drafts_and_shows_dialog_errors(st
 
 @pytest.mark.parametrize('refresh_while_image_pending,viewport_width',[(False,1280),(True,390)])
 def test_record_evidence_loads_on_demand_retries_and_stays_open_after_refresh(store, job, package,refresh_while_image_pending,viewport_width):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     aid = store.prepare(job, package); store.begin_submit(aid); store.finish(aid, 'unknown')
     sock = socket.socket(); sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]; sock.close()
     process = multiprocessing.Process(target=launch, args=(str(store.root), str(Path.cwd()), port)); process.start()
@@ -2082,7 +2114,7 @@ def test_record_evidence_loads_on_demand_retries_and_stays_open_after_refresh(st
 
 
 def test_account_queue_pages_old_holds_and_preserves_verification_drafts(store):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     for index in range(120):
         store.db.execute('INSERT INTO employer_accounts VALUES(?,?,?,?,?)',
             (f'recent-{index}', 'https://jobs.lever.co', f'Recent company {index}', 'confirmed', '2026-10-03T00:00:00+00:00'))
@@ -2139,7 +2171,7 @@ def test_account_queue_pages_old_holds_and_preserves_verification_drafts(store):
 
 def test_source_library_pages_preserve_edits_and_recover_from_failed_page_load(store):
     from hireme.materials import import_material
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     for i in range(25): import_material(store, f'Synthetic source {i} with enough text for review.'.encode(), f'source-{i}.txt', 'context')
     sock=socket.socket(); sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]; sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port)); process.start()
@@ -2191,7 +2223,7 @@ def test_source_library_pages_preserve_edits_and_recover_from_failed_page_load(s
 
 
 def test_recorded_pdf_download_auth_binding_and_local_retry(store,job,package):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     aid=store.prepare(job,package); document=package['documents'][0]
     expected=(store.root/'documents'/document['filename']).read_bytes()
     sock=socket.socket(); sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]; sock.close()
@@ -2233,7 +2265,7 @@ def test_recorded_pdf_download_auth_binding_and_local_retry(store,job,package):
 
 
 def test_selected_resume_and_transcript_downloads_preserve_fact_drafts_and_follow_withdrawal(store):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     doc=dict(store.db.execute("SELECT * FROM documents WHERE kind='resume'").fetchone())
     store.db.execute('INSERT INTO documents VALUES(?,?,?)',('transcript',doc['hash'],doc['filename']))
     expected=(store.root/'documents'/doc['filename']).read_bytes()
@@ -2273,7 +2305,7 @@ def test_selected_resume_and_transcript_downloads_preserve_fact_drafts_and_follo
 
 def test_dashboard_encrypted_password_transfer_auth_pause_retry_and_secret_cleanup(store):
     from hireme.accounts import AccountVault
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     vault=AccountVault(store); origin='https://careers.example.com'; company='Synthetic Employer'
     credential=vault.credentials(origin,company,create=True); key=vault.begin_creation(origin,company); vault.finish_creation(key,confirmed=False)
     store.update_settings({'live_enabled':False})
@@ -2337,7 +2369,7 @@ def test_dashboard_encrypted_password_transfer_auth_pause_retry_and_secret_clean
 
 def test_backup_check_browser_retry_isolation_and_authentication(store, tmp_path):
     from hireme.backup import create_backup
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     archive = tmp_path / 'synthetic-history.zip'
     create_backup(store, archive)
     before = store.snapshot()
@@ -2377,7 +2409,7 @@ def test_backup_check_browser_retry_isolation_and_authentication(store, tmp_path
 
 
 def test_posting_csv_browser_previews_retries_and_keeps_attempt_history(store, job, package):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     from tests.test_posting_import import csv_data
     aid = store.prepare(job, package); store.begin_submit(aid); store.finish(aid, 'unknown')
     data = csv_data([['Acme','Updated role',job['url'],'US',''], ['<Synthetic Employer>','Engineering Intern','https://jobs.lever.co/synthetic/csv-new','','']])
@@ -2432,7 +2464,7 @@ def test_posting_csv_browser_previews_retries_and_keeps_attempt_history(store, j
 
 
 def test_saved_views_browser_restore_filters_retry_and_preserve_private_drafts(store, job, package):
-    from playwright.sync_api import sync_playwright, expect
+    from patchright.sync_api import sync_playwright, expect
     aid=store.prepare(job,package)
     before=dict(store.db.execute('SELECT * FROM applications WHERE id=?',(aid,)).fetchone())
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -2487,7 +2519,7 @@ def test_saved_views_browser_restore_filters_retry_and_preserve_private_drafts(s
 
 
 def test_tool_search_navigates_without_writes_and_preserves_drafts_and_keyboard_focus(store,job):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     before=store.snapshot()
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
@@ -2533,7 +2565,7 @@ def test_tool_search_navigates_without_writes_and_preserves_drafts_and_keyboard_
 
 
 def test_pending_form_save_freezes_its_payload_and_preserves_other_form_drafts(store):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
     base=f'http://127.0.0.1:{port}'
@@ -2575,7 +2607,7 @@ def test_pending_form_save_freezes_its_payload_and_preserves_other_form_drafts(s
 
 
 def test_fact_form_capture_survives_pending_lock_and_restores_editable_confirmed_values(store):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
     base=f'http://127.0.0.1:{port}'
@@ -2607,7 +2639,7 @@ def test_fact_form_capture_survives_pending_lock_and_restores_editable_confirmed
 
 
 def test_preferences_savebar_discards_locally_and_warns_before_losing_drafts(store):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
     base=f'http://127.0.0.1:{port}';before=store.settings()
@@ -2665,7 +2697,7 @@ def test_preferences_savebar_discards_locally_and_warns_before_losing_drafts(sto
 @pytest.mark.parametrize('failed_page',[False,True])
 def test_source_page_load_queues_followup_saves_and_preserves_other_section_focus(store,failed_page):
     from hireme.materials import import_material
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     for i in range(25):import_material(store,f'Synthetic queued source {i} with enough text for review.'.encode(),f'queued-{i}.txt','context')
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
@@ -2713,7 +2745,7 @@ def test_source_page_load_queues_followup_saves_and_preserves_other_section_focu
 @pytest.mark.parametrize('fails',[False,True])
 def test_saved_view_requests_release_queued_preference_refresh_on_success_or_failure(store,operation,fails):
     from hireme.saved_views import change_view
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     change_view(store,{'action':'save','name':'Existing synthetic view','search':'Python','status':'all','sort':'recent'})
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
     process=multiprocessing.Process(target=launch,args=(str(store.root),str(Path.cwd()),port));process.start()
@@ -2758,7 +2790,7 @@ def test_saved_view_requests_release_queued_preference_refresh_on_success_or_fai
 
 
 def test_discard_fact_edits_restores_confirmed_values_and_unconfirmed_proposals_without_writes(store):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     store.put_facts({'preferred_name':'Synthetic extracted nickname'},source='resume',confirmed=False)
     before=store.snapshot()
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -2801,7 +2833,7 @@ def test_discard_fact_edits_restores_confirmed_values_and_unconfirmed_proposals_
 
 def test_private_opportunity_notes_preserve_drafts_retry_conflicts_and_application_history(store,job,package):
     from hireme.job_notes import get_note,save_note
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     aid=store.prepare(job,package);store.begin_submit(aid);store.finish(aid,'unknown')
     before=store.snapshot()
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -2854,7 +2886,7 @@ def test_private_opportunity_notes_preserve_drafts_retry_conflicts_and_applicati
 
 def test_pending_note_save_and_closed_dialog_keep_other_opportunity_drafts_separate(store,job):
     from hireme.job_notes import get_note
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     other={**job,'id':'other-synthetic-note-job','url':job['url']+'-other','title':'Another synthetic role'}
     store.upsert_job(other)
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -2895,7 +2927,7 @@ def test_pending_note_save_and_closed_dialog_keep_other_opportunity_drafts_separ
 
 
 def test_supplied_employer_credentials_auth_retry_duplicate_save_and_secret_cleanup(store):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     from hireme.accounts import AccountVault
     store.update_settings({'live_enabled':False})
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1];sock.close()
@@ -2937,7 +2969,7 @@ def test_supplied_employer_credentials_auth_retry_duplicate_save_and_secret_clea
 
 def test_latest_cycle_displays_reviewed_receipt_without_erasing_original_outcome(store,job,package):
     from hireme.util import now
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     store.db.execute('INSERT INTO runs(id,started,status,detail) VALUES(?,?,?,?)',('receipt-review-run',now(),'finished','{}'))
     store.event('application_started',job['id'],{'run_id':'receipt-review-run'})
     aid=store.prepare(job,package);store.begin_submit(aid);store.finish(aid,'unknown')

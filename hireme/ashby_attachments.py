@@ -14,8 +14,9 @@ import re
 from urllib.parse import parse_qsl, urlsplit
 
 from .ashby_drafts import same, verified_definition_identifier
-from .util import Blocked, digest
+from .util import ASHBY_TENANT, Blocked, digest
 
+VERSION = 1
 HOST = 'ashbyhq-infra-prd-main-app-uploaded-files-us-east-1.s3.us-east-1.amazonaws.com'
 CREATE = 'ApiCreateFileUploadHandle'
 ATTACH = 'ApiSetFormValueToFile'
@@ -153,8 +154,12 @@ class _Attachments:
                 or not isinstance(query, str) or len(query) > 50000
                 or hashlib.sha256(re.sub(r'\s+', '', query).encode()).hexdigest() != QUERIES[operation]
                 or not isinstance(variables, dict)
-                or set(variables) != (CREATE_VARIABLES if operation == CREATE else ATTACH_VARIABLES)
-                or variables.get('organizationHostedJobsPageName') != self.identity[0]):
+                or set(variables) != (CREATE_VARIABLES if operation == CREATE else ATTACH_VARIABLES)):
+            return False
+        # Ashby preserves the URL's tenant casing in the request. Match the
+        # same ASCII slug used by the draft and final-submission guards.
+        tenant = variables['organizationHostedJobsPageName']
+        if not isinstance(tenant, str) or not re.fullmatch(ASHBY_TENANT, tenant) or tenant.lower() != self.identity[0]:
             return False
         self.decode_pending()
         if operation == CREATE:

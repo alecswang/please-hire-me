@@ -27,7 +27,7 @@ AUTO_SCAN_SECONDS = 30
 AUTO_SCAN_PAGES = 25
 MAINTENANCE_SCAN_SECONDS = 90
 SEARCH_VERSION = 2
-CLASSIFIER_VERSION = 2
+CLASSIFIER_VERSION = 3
 QUERY = 'in:anywhere'
 RECEIPT = (r'(?:received|reviewing) your (?:job )?(?:application|candidacy)'
            r'|your (?:job )?(?:application|candidacy)(?: for [^.!?;\n]{1,200})? (?:has been|was) (?:received|submitted)'
@@ -36,7 +36,9 @@ RECEIPT = (r'(?:received|reviewing) your (?:job )?(?:application|candidacy)'
 PRIOR = re.compile(r'\b(?:your (?:job )?(?:application|candidacy)|you(?: have)? applied|thank you for applying|thanks for applying|'+RECEIPT+r')\b', re.I)
 APPLIED = re.compile(r'\b(?:you(?: have)? applied|thank you for applying|thanks for applying|'+RECEIPT+r')\b',re.I)
 APPLICATION_INVITATION = re.compile(r'\b(?:start|begin|submit|complete|finish|create)\s+(?:your|an?)\s+application\b',re.I)
-ROLE = re.compile(r'\b(?:(?:application|candidacy)\s+(?:for|to)|appl(?:ied|ying)\s+(?:for|to)|(?:position|role)\s+(?:of|as))\b', re.I)
+_TIMED_APPLY = r'(?:thank you for|we appreciate you) taking the time to apply'
+ROLE = re.compile(r'\b(?:(?:application|candidacy)\s+(?:for|to)|appl(?:ied|ying)\s+(?:for|to)|'
+                  r'(?:position|role)\s+(?:of|as)|'+_TIMED_APPLY+r'\s+(?:for|to))\b', re.I)
 
 
 def _prior_evidence(text):
@@ -89,7 +91,9 @@ def _role_matches(title,text):
         before=_normalized(text[:match.start()]);after=_normalized(text[match.end():])
         # A complete role phrase is required. "Software Engineer" cannot
         # consume "Senior Software Engineer" or "Software Engineer Intern".
-        prefix=(not before or re.search(r'\b(?:(?:application|candidacy|appl(?:ied|ying))\s+(?:for|to)(?:\s+(?:the|our|a|an))?|(?:position|role)\s+(?:of|as)|your application)$',before))
+        prefix=(not before or re.search(r'\b(?:(?:application|candidacy|appl(?:ied|ying))\s+(?:for|to)(?:\s+(?:the|our|a|an))?|(?:position|role)\s+(?:of|as)|your application)$',before)
+                or re.fullmatch(_TIMED_APPLY+r' (?:for|to)(?: (?:the|our|a|an))?',
+                                _normalized(re.split(r'[.!?;]',text[:match.start()])[-1])))
         boundary=bool(re.match(r'''^[\s)\]}"']*(?:[.!?;]|[,:]\s+(?:and|but|we|our|you|your|please|thank|thanks)\b)''',text[match.end():]))
         suffix=not after or boundary or bool(re.match(r'(?:position|role|at|application)\b',after))
         if prefix and suffix:return True

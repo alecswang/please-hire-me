@@ -547,6 +547,7 @@ const frame=document.getElementById('fixture-challenge');document.body.innerHTML
         b.page.route('**/*',serve)
         if mode in {'complete','lingering_frame'}:assert b.apply(job)=='confirmed'
         elif mode=='bad_ack':assert b.apply(job)=='unknown'
+        elif mode=='timeout':assert b.apply(job)=='not_submitted'
         else:
             with pytest.raises(Blocked):b.apply(job)
         assert clicks==[1]
@@ -555,7 +556,8 @@ const frame=document.getElementById('fixture-challenge');document.body.innerHTML
         assert b.ashby_submission.used and not b.ashby_submission.acknowledged
         responses=store.db.execute("SELECT detail FROM events WHERE kind='ashby_submission_response'").fetchall()
         assert len(responses)==1 and json.loads(responses[0][0])['acknowledged'] is False
-    assert store.db.execute('SELECT state FROM applications').fetchone()[0]==('confirmed' if mode in {'complete','lingering_frame'} else 'unknown')
+    expected={'complete':'confirmed','lingering_frame':'confirmed','timeout':'not_submitted'}.get(mode,'unknown')
+    assert store.db.execute('SELECT state FROM applications').fetchone()[0]==expected
     assert store.db.execute("SELECT COUNT(*) FROM events WHERE kind='submit_intent'").fetchone()[0]==1
     from hireme.application_evidence import snapshot
     evidence=snapshot(store,b.aid)
@@ -564,6 +566,9 @@ const frame=document.getElementById('fixture-challenge');document.body.innerHTML
         assert any(event['kind']=='submission_receipt_verified' for event in evidence['evidence']['events'])
     else:
         assert not store.db.execute("SELECT 1 FROM events WHERE kind='submission_receipt_verified' AND subject=?",(b.aid,)).fetchone()
+    if mode=='timeout':
+        assert evidence['verification_method']=='closed_native_grant'
+        assert not store.db.execute('SELECT 1 FROM retry_authorizations').fetchone()
 
 
 def composite_definition(**changes):
@@ -1294,12 +1299,12 @@ window.post = data => fetch('/api/non-user-graphql', {method:'POST',body:JSON.st
         assert d.failed is (mode=='wrong_ack')
 
 
-def location_draft(store,job,package,*,observe=True,restored=None,region=False):
+def location_draft(store,job,package,*,observe=True,restored=None,region=False,unfiltered=False):
     from hireme.answers import resolve
     d,ashby=draft(store,job,package)
     label='Which state, province, or region do you currently live in?' if region else 'Location'
     choice='California, United States' if region else LOCATION
-    types=['Region','City','Country'] if region else ['City']
+    types=None if unfiltered else ['Region','City','Country'] if region else ['City']
     if region:store.put_facts({'state':'CA'})
     field={'index':0,'indices':[0],'label':label,'type':'combobox','required':True,
            'options':[choice],'maxlength':-1,'value':'','ashby_path':'_systemfield_location',
@@ -1311,9 +1316,10 @@ def location_draft(store,job,package,*,observe=True,restored=None,region=False):
         'field':{'path':'_systemfield_location','title':label,'type':'Location','locationTypes':types},
         'fieldValue':{'value':restored} if restored else None})
     d._remember_form(saved)
+    variables={'text':'California' if region else 'Berkeley'}
+    if not unfiltered: variables['locationTypes']=types
     read=SimpleNamespace(method='POST',url='https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation',
-        post_data=json.dumps({'operationName':'ApiAutocompleteGeoLocation','query':LOCATION_QUERY,
-                             'variables':{'text':'California' if region else 'Berkeley','locationTypes':types}}))
+        post_data=json.dumps({'operationName':'ApiAutocompleteGeoLocation','query':LOCATION_QUERY,'variables':variables}))
     result={'data':{'result':{'suggestions':[{'name':choice,'geoLocationPath':[
         {'providerLocationId':'fixture-country'},{'providerLocationId':'fixture-city'}]}]}}}
     if observe:d.observe_locations(read,SimpleNamespace(status=200,json=lambda:result))
@@ -1342,7 +1348,15 @@ def test_state_field_uses_the_exact_verified_region_result(store,job,package):
     assert d.allow(request_data,payload,'region')
 
 
-@pytest.mark.parametrize('mode',['missing','wrong_host','wrong_method','wrong_query','wrong_operation','errors','wrong_types','ambiguous'])
+def test_unfiltered_location_accepts_the_native_omitted_filter(store,job,package):
+    d,proof,_,_=location_draft(store,job,package,unfiltered=True)
+    d.enable(None,proof['answers'],proof)
+    value={'text':LOCATION,'providerLocationId':'fixture-city'}
+    r,data=request(value,path='_systemfield_location')
+    assert d.allow(r,data,'location')
+
+
+@pytest.mark.parametrize('mode',['missing','wrong_host','wrong_method','wrong_query','wrong_operation','errors','wrong_types','omitted_filter','ambiguous'])
 def test_unverified_or_ambiguous_location_lookup_grants_no_write(store,job,package,mode):
     d,proof,read,result=location_draft(store,job,package,observe=False)
     if mode=='wrong_host':read.url=read.url.replace('jobs.ashbyhq.com','attacker.invalid')
@@ -1351,6 +1365,7 @@ def test_unverified_or_ambiguous_location_lookup_grants_no_write(store,job,packa
     if mode=='wrong_query':data['query']+=' mutation Other { submitApplication { id } }'
     if mode=='wrong_operation':data['operationName']='Other'
     if mode=='wrong_types':data['variables']['locationTypes']=['Country']
+    if mode=='omitted_filter':del data['variables']['locationTypes']
     if mode=='errors':result['errors']=[{'message':'Synthetic failure'}]
     if mode=='ambiguous':result['data']['result']['suggestions'].append({'name':LOCATION,'geoLocationPath':[{'providerLocationId':'different-city'}]})
     read.post_data=json.dumps(data)

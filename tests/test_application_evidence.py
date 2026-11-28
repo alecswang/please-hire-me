@@ -85,6 +85,26 @@ def test_explicit_closed_grant_is_required_to_prove_no_submission(store,job,pack
     with pytest.raises(Blocked):store.prepare(job,package)
 
 
+@pytest.mark.parametrize('case',['exact','wrong_posting','unversioned','dispatched','duplicate'])
+def test_ashby_closed_grant_requires_exact_evidence_and_does_not_authorize_retry(store,job,package,case):
+    from hireme.application_evidence import VERSION
+    ashby={**job,'id':digest('ashby-closed-grant-fixture'),'host':'jobs.ashbyhq.com',
+           'url':'https://jobs.ashbyhq.com/acme/12345678-1234-4234-8234-123456789abc'}
+    store.upsert_job(ashby)
+    package={**package,'job_id':ashby['id'],'url':ashby['url']}
+    aid=unknown(store,ashby,package)
+    proof={'platform':'ashby','evidence_version':VERSION,'posting_identity':list(application_identity(ashby['url']))}
+    if case=='wrong_posting':proof['posting_identity']=['url','https://other.invalid/']
+    if case=='unversioned':del proof['evidence_version']
+    if case=='dispatched':store.event('ashby_submission_write',aid,{'request_hash':digest('final request')})
+    store.event('native_submission_not_dispatched',aid,proof)
+    if case=='duplicate':store.event('native_submission_not_dispatched',aid,proof)
+    bundle=reconcile_unknowns(store)['attempts'][0]
+    assert bundle['status']==('not_submitted' if case=='exact' else 'unresolved')
+    assert not bundle['retry_allowed']
+    with pytest.raises(Blocked):store.prepare(ashby,package)
+
+
 def test_contract_recorded_at_intent_and_outcome(store,job,package):
     aid=unknown(store,job,package)
     rows=list(store.db.execute("SELECT detail FROM events WHERE kind='application_evidence' AND subject=? ORDER BY seq",(aid,)))

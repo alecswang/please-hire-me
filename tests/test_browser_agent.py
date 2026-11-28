@@ -288,24 +288,14 @@ def test_changed_fact_rebuilds_unsaved_preview_without_reusing_stale_answers(sto
     assert employer[2]['finals']==1
 
 
-def test_acknowledged_unsaved_entry_reenters_without_repeating_saved_steps(store,employer,monkeypatch):
+def test_unbound_workday_entry_stays_held_after_an_interrupted_run(store,employer,monkeypatch):
     employer[2]['mode']='entry_session'
     # The synthetic server models Workday's unsaved client application entry.
     employer[1]['host']='synthetic.wd12.myworkdayjobs.com'
     store.upsert_job(employer[1])
     with browser_for(store,employer) as browser:
-        save=browser._save_partial
-        def stop(*args):
-            save(*args)
-            raise RuntimeError('Synthetic stop after transient application entry')
-        monkeypatch.setattr(browser,'_save_partial',stop)
-        with pytest.raises(RuntimeError):browser.apply(employer[1])
-    assert [r['path'] for r in employer[2]['records']]==['/initialize']
-    assert store.db.execute("SELECT operation,state FROM draft_operations").fetchone()[:]==('ui:entry','acknowledged')
-    with browser_for(store,employer) as browser:
-        restore=browser._restore_package;targets=[]
         from hireme import icims
-        from playwright.sync_api import Error
+        from patchright.sync_api import Error
         enter_content=icims.enter_content;navigation_races=[]
         def frame_read(page,**kwargs):
             if browser.operation is not None and not navigation_races:
@@ -313,14 +303,18 @@ def test_acknowledged_unsaved_entry_reenters_without_repeating_saved_steps(store
                 raise Error('Locator.evaluate_all: Execution context was destroyed, most likely because of a navigation')
             return enter_content(page,**kwargs)
         monkeypatch.setattr(icims,'enter_content',frame_read)
-        def restored():
-            result=restore();targets.append(result);return result
-        monkeypatch.setattr(browser,'_restore_package',restored)
-        assert browser.apply(employer[1])=='confirmed'
-    assert targets==[None]
+        save=browser._save_partial
+        def stop(*args):
+            save(*args)
+            raise RuntimeError('Synthetic stop after initial application entry')
+        monkeypatch.setattr(browser,'_save_partial',stop)
+        with pytest.raises(RuntimeError):browser.apply(employer[1])
     assert navigation_races==[True]
-    assert len([r for r in employer[2]['records'] if r['path']=='/save/info'])==1
-    assert employer[2]['finals']==1
+    assert store.db.execute("SELECT operation,state FROM draft_operations").fetchone()[:]==('ui:entry','acknowledged')
+    with browser_for(store,employer) as browser:
+        with pytest.raises(Blocked,match='browser_draft_review'):browser.apply(employer[1])
+    assert [r['path'] for r in employer[2]['records']]==['/initialize']
+    assert employer[2]['finals']==0
 
 
 def test_other_employers_keep_acknowledged_entry_checkpoints(store,employer,monkeypatch):
@@ -437,6 +431,32 @@ def test_workday_shaped_history_and_split_numeric_dates_use_confirmed_entries(st
     assert len(history)==4 and all(a['provenance']['history_entry_id']==entry['id'] for a in history)
 
 
+def test_workday_ethnicity_group_preserves_named_choices_and_reads_back_selected_option(store,employer):
+    from hireme.answers import resolve
+
+    host='acme.wd5.myworkdayjobs.com'
+    job={**employer[1],'host':host,'location':'Eden Prairie, MN United States of America'}
+    store.put_facts({'race':'South Asian','hispanic_latino':'No'})
+    with browser_for(store,employer) as browser:
+        browser.page.set_content('''<div data-automation-id="formField-ethnicityMulti"
+              data-fkit-id="personalInfoUS--ethnicityMulti">
+            <label>Ethnicity*</label>
+            <input id="1-ethnicityMulti" type="checkbox" checked>
+            <label for="1-ethnicityMulti">White (Not Hispanic or Latino) (United States of America)</label>
+            <input id="2-ethnicityMulti" type="checkbox">
+            <label for="2-ethnicityMulti">Asian (Not Hispanic or Latino) (United States of America)</label>
+        </div>''')
+        fields=observe(browser.page)['fields']
+        assert len(fields)==1 and fields[0]['type']=='checkbox-group'
+        assert fields[0]['options']==['White (Not Hispanic or Latino) (United States of America)',
+                                      'Asian (Not Hispanic or Latino) (United States of America)']
+        answer=resolve(store,host,fields[0],context=job)
+        browser._fill_ui(answer)
+        assert browser._matches(answer)
+        assert browser.page.locator('[id="2-ethnicityMulti"]').is_checked()
+        assert not browser.page.locator('[id="1-ethnicityMulti"]').is_checked()
+
+
 def test_reinspection_detects_changed_choices_and_declaration_wording(store,employer):
     with browser_for(store,employer) as browser:
         browser.page.set_content('''<label>Country<select name=country aria-describedby=description>
@@ -465,7 +485,7 @@ def test_adaptive_handshake_upload_requires_observed_private_visibility(store,em
 
 
 def test_personal_browser_context_and_tabs_are_untouched(store,employer):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     ready=threading.Event();finished=threading.Event();errors=[]
     def personal_session():
         try:

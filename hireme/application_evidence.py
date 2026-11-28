@@ -71,9 +71,14 @@ def native_verdict(events, url):
                 return None
             writes=writes[1:];replies=replies[1:]
         elif verifications:return None
-    if closed and not writes and not replies and ats_for(url)=='lever':
-        if all(e['detail'].get('platform')=='lever' for e in closed):
+    if closed and not writes and not replies:
+        if platform=='lever' and all(e['detail'].get('platform')=='lever' for e in closed):
             return ('not_submitted','closed_native_grant',closed[-1]['timestamp'])
+        if platform=='ashby' and len(closed)==1:
+            proof=closed[0]['detail']
+            if (proof.get('platform')=='ashby' and proof.get('evidence_version')==VERSION
+                    and proof.get('posting_identity')==list(application_identity(url))):
+                return ('not_submitted','closed_native_grant',closed[0]['timestamp'])
     if len(writes)!=1 or len(replies)!=1 or closed or replies[0]['seq']<=writes[0]['seq']:return None
     proof=replies[0]['detail']
     # Lever's acknowledged reply is itself the fresh, native HTML receipt.
@@ -164,12 +169,25 @@ def record(store, aid):
     return bundle
 
 
-def reconcile_unknowns(store, *, ats=None, scan_mail=False):
+def quarantined_ats(store):
+    """A transport hold ends only when its exact attempt is settled."""
+    rows=store.db.execute("""SELECT j.url FROM events e JOIN application_records a ON a.id=e.subject
+        JOIN jobs j ON j.id=a.job_id WHERE e.kind='ats_application_quarantined'
+        AND a.state IN ('unknown','awaiting_verification','submitting')""")
+    return {ats_for(row['url']) for row in rows}
+
+
+def reconcile_unknowns(store, *, ats=None, scan_mail=False, attempt_id=None):
     """Audit every selected unknown; retain insufficient evidence explicitly."""
     from .prior_applications import scan,require_recent_check
     from .util import Blocked
-    rows=list(store.db.execute("""SELECT a.id,j.payload FROM application_records a
-        LEFT JOIN jobs j ON j.id=a.job_id WHERE a.state='unknown' ORDER BY a.attempted,a.id"""))
+    query="""SELECT a.id,j.payload FROM application_records a
+        LEFT JOIN jobs j ON j.id=a.job_id WHERE a.state='unknown'"""
+    params=()
+    if attempt_id is not None:
+        query+=' AND a.id=?'
+        params=(attempt_id,)
+    rows=list(store.db.execute(query+' ORDER BY a.attempted,a.id',params))
     selected=[(r['id'],json.loads(r['payload']) if r['payload'] else None) for r in rows]
     selected=[(aid,j) for aid,j in selected if not ats or j and ats_for(j['url']) in ats]
     mail_checks={};results=[];mail_service_failure=None
@@ -199,19 +217,21 @@ def reconcile_unknowns(store, *, ats=None, scan_mail=False):
             current=store.application_record(aid)
             if not current or current['state']!='unknown':continue
             bundle=snapshot(store,aid,include_mail=True)
-            verdict=native_verdict(event_history(store,aid),bundle['job_url'])
+            events=event_history(store,aid)
+            verdict=(native_verdict(events,bundle['job_url'])
+                     or verified_ui_verdict(store,aid,current['job_id'],bundle['job_url'],events))
             if verdict:
                 status,method,verified=verdict
                 historical=bool(store.db.execute('SELECT 1 FROM archived_applications WHERE id=?',(aid,)).fetchone())
                 table='archived_applications' if historical else 'applications'
-                note='Reconciled from retained native transport evidence: '+method
+                note='Reconciled from retained employer receipt evidence: '+method
                 store.db.execute('UPDATE '+table+' SET state=?,confirmation=?,updated=? WHERE id=?',(status,note,now(),aid))
                 if not historical:store.db.execute('UPDATE jobs SET status=?,reason=?,updated=? WHERE id=?',(status,note,now(),current['job_id']))
                 bundle.update(status=status,verification_method=method,verified_at=verified)
             bundle['evidence']['mail_check']=mail_checks[company]
             bundle['assessed_at']=now()
             bundle['retry_allowed']=False
-            bundle['reason']=('Native transport proof' if verdict else
+            bundle['reason']=('Retained employer receipt proof' if verdict else
                 'Receipt candidate requires independent verification' if bundle['evidence']['mail'] else
                 'No reliable terminal proof; missing receipts and request logs do not establish failure')
             store.event('application_reconciliation',aid,bundle)

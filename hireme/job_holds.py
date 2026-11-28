@@ -8,7 +8,7 @@ from .field_context import MAPPING_VERSION, ADAPTER_VERSION, CAPTCHA_DETECTION_V
 from .presentation import NOT_MATCH_REASONS, WAIT_REASONS, REASON_GUIDANCE
 from .util import digest, now, Blocked
 
-FACT_REASONS = {'missing_answers','missing_fact','required_answer_missing','stale_answer','answer_too_long','numeric_answer_needed','phone_country_review','model_budget_exhausted','history_confirmation_required','history_changed','writing_unsupported'}
+FACT_REASONS = {'missing_answers','missing_fact','required_answer_missing','stale_answer','answer_too_long','numeric_answer_needed','phone_country_review','model_budget_exhausted','history_confirmation_required','history_changed','writing_unsupported','application_agreement_review','discovery_source_choice_review'}
 MAPPING_REASONS = {'mapping_review','option_mismatch','form_changed','field_verification_failed','unsupported_form','invalid_option_metadata','invalid_binding_source','invalid_date_answer','invalid_fields','invalid_single_line_answer','numeric_answer_out_of_range','repeated_entry_review','unsupported_widget','ashby_draft_unsupported','ashby_submission_unsupported','workday_unapproved_operation','workday_package_incomplete','workday_submit_not_reserved'}
 DOCUMENT_REASONS = {'document_tampered','document_missing','upload_verification_failed','missing_resume','missing_transcript','stale_writing_context','unsupported_or_stale_sample','writing_upgrade_needed','writing_link_unverified'}
 ACCOUNT_REASONS = {'account_identity_unconfirmed','account_fields_changed','account_fields_unavailable','captcha_blocked','account_or_verification_blocked','account_automation_disabled','account_result_uncertain','account_creation_held','account_credentials_unavailable','company_verification_pending','account_blocked','account_required','company_uncertain','email_verification_required','captcha','email_verification_failed'}
@@ -22,7 +22,8 @@ def pending_write_jobs(store):
     """Local exclusions must never hide an interrupted employer write."""
     return {row[0] for row in store.db.execute("SELECT job_id FROM draft_operations WHERE state IN ('intent','unknown') UNION SELECT job_id FROM remote_draft_steps WHERE state IN ('intent','unknown') UNION SELECT job_id FROM workday_drafts WHERE state='unknown'")}
 
-ELIGIBILITY_REVIEWS={'citizenship_or_clearance_review','degree_requirement_review','technical_requirement_review','graduation_window_review'}
+ELIGIBILITY_REVIEWS={'citizenship_or_clearance_review','degree_requirement_review','technical_requirement_review',
+                     'graduation_window_review','current_location_review','compensation_unknown'}
 LEGACY_MAIL_FAILURES={'gmail_reconnect_required','gmail_not_connected','gmail_account_mismatch','gmail_owner_missing','worker_busy'}
 
 
@@ -48,6 +49,7 @@ ELIGIBILITY_INPUTS = {
     'fulltime_out_of_scope': (set(),{'seniority'}),
     'parttime_out_of_scope': (set(),{'seniority'}),
     'location_mismatch': ({'summer_2027_relocate'},{'locations','summer_2027_locations','school_locations'}),
+    'current_location_review': ({'location'},set()),
     'experience_mismatch': ({'professional_years'},{'max_years_required'}),
     'degree_mismatch': ({'degree'},set()),
     'degree_requirement_review': ({'degree'},set()),
@@ -56,7 +58,8 @@ ELIGIBILITY_INPUTS = {
     'citizenship_or_clearance_review': ({'citizenship','us_person'},set()),
     'graduation_mismatch': ({'graduation'},set()),
     'graduation_window_review': ({'graduation'},set()),
-    'start_window_mismatch': ({'earliest_start','latest_start','fulltime_start'},set()),
+    'start_window_mismatch': ({'earliest_start','latest_start','fulltime_start','internship_start','internship_end'},set()),
+    'compensation_unknown': (set(),{'min_annual_usd','min_hourly_usd'}),
     'compensation_mismatch': (set(),{'min_annual_usd','min_hourly_usd'}),
     'company_blocked': (set(),{'skip_companies','interview_companies','company_aliases'}),
     'low_fit': ({'skills'},{'min_fit_score'}),
@@ -66,7 +69,8 @@ ELIGIBILITY_INPUTS = {
 
 def category(reason):
     if reason=='account_verification_pending':return 'transient'
-    if reason in {'workday_registration_not_configured','unsupported_account_form','account_registration_rejected','account_signin_rejected'}:return 'account'
+    if reason in {'workday_registration_not_configured','unsupported_account_form','account_registration_rejected',
+                  'account_signin_rejected','workday_account_request_not_sent','workday_account_rejected_review'}:return 'account'
     if reason=='browser_draft_uncertain':return 'review'
     if reason in {'browser_identity_unverified','browser_identity_mismatch','browser_profile_changed'}:return 'account'
     if reason in {'browser_no_progress','browser_operation_blocked','browser_step_limit','browser_preparation_incomplete'}:return 'mapping'
@@ -173,7 +177,7 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
                 'flows':[tuple(row) for row in store.db.execute('SELECT capability,version,signature,evidence,verified FROM connection_flows WHERE connection_id=? ORDER BY capability,signature',(connection_id,))],
                 'facts':store.facts(),'documents':[tuple(row) for row in store.db.execute('SELECT kind,hash FROM documents ORDER BY kind')],
                 'posting':posting.get('_listing_hash')})
-    if kind=='eligibility':
+    if kind=='eligibility' or reason=='compensation_unknown':
         from .policy import ELIGIBILITY_VERSION
         fact_keys,setting_keys=ELIGIBILITY_INPUTS.get(reason,(
             set().union(*(v[0] for v in ELIGIBILITY_INPUTS.values())),
@@ -187,7 +191,24 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
         if reason=='internship_out_of_scope':
             from .policy import SUMMER_SCOPE_VERSION
             data['summer_scope_policy']=SUMMER_SCOPE_VERSION
-        if reason=='graduation_window_review':
+        if reason in {'internship_out_of_scope','parttime_out_of_scope'}:
+            from .policy import EMPLOYMENT_KIND_VERSION
+            data['employment_kind_policy']=EMPLOYMENT_KIND_VERSION
+        if reason in {'location_mismatch','current_location_review'}:
+            from .policy import LOCATION_POLICY_VERSION
+            data['location_policy']=LOCATION_POLICY_VERSION
+            data['employment_countries']=posting.get('employment_countries')
+        if reason=='role_mismatch':
+            from .policy import ROLE_SCOPE_VERSION
+            data['role_scope_policy']=ROLE_SCOPE_VERSION
+        if reason in {'compensation_unknown','compensation_mismatch'}:
+            from .compensation import PAY_POLICY_VERSION
+            data['pay_policy']=PAY_POLICY_VERSION
+            data['employment_countries']=posting.get('employment_countries')
+            data['employer_posting_read']=posting.get('_employer_posting_read')
+            if posting.get('_greenhouse_form_hourly_rate') is not None:
+                data['greenhouse_form_hourly_rate']=posting['_greenhouse_form_hourly_rate']
+        if reason in {'graduation_window_review','graduation_mismatch'}:
             from .graduation import GRADUATION_POLICY_VERSION
             data['graduation_policy']=GRADUATION_POLICY_VERSION
         if reason=='expired_posting':data['adapter']=ADAPTER_VERSION
@@ -197,6 +218,18 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
         return digest(data)
     data={'posting':posting.get('_listing_hash') or digest({k:posting.get(k,'') for k in ('url','company','title','location','description')}),'mapping':MAPPING_VERSION,'adapter':ADAPTER_VERSION,
           'adaptive_browser':store.settings()['adaptive_browser']}
+    if reason=='human_work_sample':
+        from .answers import MANUAL_WORK_GUARD_VERSION
+        data['manual_work_guard']=MANUAL_WORK_GUARD_VERSION
+    if reason=='posting_question_conflict':
+        facts=store.facts()
+        data['availability_preferences']={key:facts[key]['revision'] for key in ('advertised_internship_dates',
+            'advertised_work_schedule','summer_2027_available','summer_2027_relocate','onsite') if key in facts}
+        data['summer_locations']=store.settings()['summer_2027_locations']
+    if reason=='posting_changed_review':
+        from .ats_adapters import GreenhouseAdapter
+        from .posting_inspection import greenhouse_discovery_read
+        if greenhouse_discovery_read(posting):data['greenhouse_posting_read']=GreenhouseAdapter.discovered_posting_version
     if reason=='form_changed':
         # A repaired snapshot can reassess previously changed forms. Existing
         # uncertain submissions and draft writes remain excluded by ready().
@@ -223,6 +256,9 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
     if reason=='ashby_draft_unsupported':
         from .ashby_drafts import VERSION
         data['ashby_draft']=VERSION
+    if reason=='upload_verification_failed' and job['host']=='jobs.ashbyhq.com':
+        from .ashby_attachments import VERSION
+        data['ashby_attachments']=VERSION
     if job.get('host') in {'jobs.lever.co','jobs.eu.lever.co'}:
         if reason=='upload_verification_failed':data['lever_resume_replan']=1
         if reason=='field_verification_failed':data['lever_standard_pronouns']=1
@@ -247,7 +283,7 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
         data['materials']=[tuple(r) for r in store.db.execute('SELECT id,revision,confirmed,role FROM materials ORDER BY id')]
     if kind=='account':
         if job.get('host','').endswith('.myworkdayjobs.com'):
-            data['workday_account_executor']=5
+            data['workday_account_executor']=6
             policy_revision=store.db.execute("SELECT seq FROM events WHERE kind IN ('workday_registration_configured','workday_registration_disabled') ORDER BY seq DESC LIMIT 1").fetchone()
             if policy_revision:data['workday_registration_revision']=policy_revision['seq']
         login=store.db.execute("SELECT seq FROM events WHERE kind='browser_login_completed' AND subject=? ORDER BY seq DESC LIMIT 1",(job['host'],)).fetchone()
@@ -265,9 +301,14 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
     return digest(data)
 
 
-def upgrade_scope_holds(store):
+def upgrade_scope_holds(store, job_ids=None):
     """Repair legacy policy exclusions without clearing any application fence."""
-    rows=list(store.db.execute("SELECT h.job_id,h.evidence,j.payload FROM job_holds h JOIN jobs j ON j.id=h.job_id WHERE h.reason='ats_out_of_scope' AND h.category!='eligibility'"))
+    query="SELECT h.job_id,h.evidence,j.payload FROM job_holds h JOIN jobs j ON j.id=h.job_id WHERE h.reason='ats_out_of_scope' AND h.category!='eligibility'"
+    params=()
+    if job_ids is not None:
+        query+=' AND h.job_id IN (SELECT value FROM json_each(?))'
+        params=(json.dumps(job_ids),)
+    rows=list(store.db.execute(query,params))
     if not rows:return 0
     with store.transaction():
         for row in rows:
@@ -279,13 +320,18 @@ def upgrade_scope_holds(store):
     return len(rows)
 
 
-def upgrade_information_holds(store):
+def upgrade_information_holds(store, job_ids=None):
     """Narrow unchanged legacy holds without reopening their known blockers.
 
     A changed legacy fingerprint still gets its ordinary revalidation. This
     never clears a hold, authorizes a write, or changes an application outcome.
     """
-    for row in list(store.db.execute("SELECT * FROM job_holds WHERE category='information'")):
+    query="SELECT * FROM job_holds WHERE category='information'"
+    params=()
+    if job_ids is not None:
+        query+=' AND job_id IN (SELECT value FROM json_each(?))'
+        params=(json.dumps(job_ids),)
+    for row in list(store.db.execute(query,params)):
         evidence=json.loads(row['evidence'])
         if evidence.get('dependency_version')==1:continue
         saved=store.db.execute('SELECT payload FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
@@ -308,7 +354,7 @@ def _uncertain_draft(store,job_id):
     return bool(store.db.execute("SELECT 1 FROM remote_draft_steps WHERE job_id=? AND state IN ('intent','unknown') LIMIT 1",(job_id,)).fetchone()
                 or store.db.execute("SELECT 1 FROM workday_drafts WHERE job_id=? AND state='unknown'",(job_id,)).fetchone())
 
-def ready(store, job, at=None, ashby_snapshot=None):
+def ready(store, job, at=None, ashby_snapshot=None, *, selected_live=False):
     if not safe_state(store,job['id']):return False
     if _uncertain_draft(store,job['id']):return False
     if ashby_snapshot is not None:
@@ -321,6 +367,21 @@ def ready(store, job, at=None, ashby_snapshot=None):
     # Legacy transient holds cannot tell a suppressed write from a request
     # that reached Ashby without a trustworthy acknowledgement.
     if row['reason']=='ashby_draft_save_failed':return False
+    if row['reason']=='account_result_uncertain' and selected_live and job.get('host','').endswith('.myworkdayjobs.com'):
+        from .workday_accounts import registration_mail_recovery_available
+        if registration_mail_recovery_available(store,job):return True
+    if (row['reason']=='unsupported_or_stale_answer' and selected_live
+            and job.get('host','').endswith('.myworkdayjobs.com')):
+        return True  # The exact saved answers are revalidated before continuation.
+    if (row['reason']=='tailored_resume_stale' and selected_live
+            and job.get('host','').endswith('.myworkdayjobs.com')):
+        from .workday_browser_continuation import saved_resume_is_current
+        return saved_resume_is_current(store,job)
+    if (row['reason']=='missing_answers' and selected_live and getattr(store,'workday_answer_wait_seconds',0)
+            and job.get('host','').endswith('.myworkdayjobs.com')
+            and store.db.execute("SELECT 1 FROM draft_operations WHERE job_id=? AND operation='ui:next' AND state='acknowledged'",
+                                 (job['id'],)).fetchone()):
+        return True  # A supervised run can reopen the saved draft and wait for this batch.
     if mail_screening_hold(row):return True
     if row['reason']=='model_budget_exhausted':
         # A fresh allowance cannot answer missing personal facts from an
@@ -335,11 +396,27 @@ def ready(store, job, at=None, ashby_snapshot=None):
         # retry sequence. An unchanged exhausted failure stays held.
         return (row['dependency']!=dependency(store,job,'transient',row['reason'])
                 or row['retry_at'] is not None and (at or time.time())>=row['retry_at'])
+    if row['reason']=='posting_question_conflict':
+        return row['dependency']!=dependency(store,job,'review',row['reason']) or (
+            row['retry_at'] is not None and (at or time.time())>=row['retry_at'])
     if row['reason']=='citizenship_or_clearance_review':
         return row['dependency']!=dependency(store,job,'eligibility',row['reason'])
     if row['category']=='review':
-        if row['reason'] in {'posting_changed_review','posting_inspection_review'} and job.get('host','').endswith('.myworkdayjobs.com'):
+        if row['reason']=='compensation_unknown':
+            try:evidence=json.loads(row['evidence'])
+            except (ValueError,TypeError):return False
+            return (isinstance(evidence,dict) and evidence.get('stage')=='screening'
+                    and row['dependency']!=dependency(store,job,'eligibility',row['reason']))
+        if ((row['reason'] in {'posting_changed_review','posting_inspection_review'} and job.get('host','').endswith('.myworkdayjobs.com'))
+                or row['reason']=='posting_changed_review' and job.get('host')=='jobs.ashbyhq.com'):
             return row['dependency']!=dependency(store,job,'review',row['reason'])
+        if row['reason']=='posting_changed_review':
+            from .posting_inspection import greenhouse_discovery_read,needs_details
+            if greenhouse_discovery_read(job) and needs_details(job):
+                try:evidence=json.loads(row['evidence'])
+                except (ValueError,TypeError):return False
+                if not isinstance(evidence,dict):return False
+                return evidence.get('stage')=='screening' and row['dependency']!=dependency(store,job,'review',row['reason'])
         if row['reason']=='graduation_window_review':
             # Older releases misread "undergraduate" as a graduation cutoff.
             # Recheck only screening evidence; an application-stage review or
@@ -365,7 +442,7 @@ def ready(store, job, at=None, ashby_snapshot=None):
             if (not isinstance(evidence,dict) or evidence.get('stage')!='screening'
                     or store.db.execute("SELECT 1 FROM application_records WHERE job_id=? AND state!='prepared' LIMIT 1",(job['id'],)).fetchone()):
                 return False
-            from .policy import COMPETITIVE_TIMELINE,eligible
+            from .policy import EMPLOYER_TIMELINE,eligible
             saved=store.db.execute('SELECT payload FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if not saved:return False
             try:posting=json.loads(saved['payload'])
@@ -373,7 +450,7 @@ def ready(store, job, at=None, ashby_snapshot=None):
             if (not isinstance(posting,dict) or not isinstance(posting.get('description'),str)
                     or {k:v for k,v in posting.items() if k!='_listing_hash'}
                        != {k:v for k,v in job.items() if k!='_listing_hash'}
-                    or not COMPETITIVE_TIMELINE.search(posting['description'])):
+                    or not EMPLOYER_TIMELINE.search(posting['description'])):
                 return False
             try:eligible(posting,store.settings(),store.facts())
             except (Blocked,TypeError,ValueError,KeyError,AttributeError):return False
@@ -398,11 +475,17 @@ def hold(store, job, reason, detail='', stage='application', at=None):
     kind=category(reason)
     fields=[dict(row) for row in store.db.execute('SELECT label,reason,options FROM questions WHERE job_id=? AND resolved=0',(job['id'],))]
     if reason=='missing_answers' and any(f['reason'] in MAPPING_REASONS for f in fields):kind='mapping'
-    previous=store.db.execute('SELECT retry_count,dependency FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
+    previous=store.db.execute('SELECT retry_count,dependency,reason,category FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
     information_fields=[dict(row) for row in store.db.execute('SELECT * FROM questions WHERE job_id=? AND resolved=0 ORDER BY id',(job['id'],))] if kind=='information' else None
     fingerprint=dependency(store,job,kind,reason,information_fields=information_fields)
+    # An unchanged eligibility hold is already recorded. Rewriting it on every
+    # screening pass only grew the ledger (tens of thousands of rows a day).
+    if (kind=='eligibility' and previous and previous['category']==kind
+            and previous['reason']==reason and previous['dependency']==fingerprint):
+        return
     retries=previous['retry_count']+1 if previous and previous['dependency']==fingerprint else 0
     retry_at=(at or time.time())+(1800 if retries==0 else 7200) if kind=='transient' and retries<2 else None
+    if reason=='posting_question_conflict':retry_at=(at or time.time())+86400
     guidance={'eligibility':'Change relevant preferences or wait for a posting update.',
         'mail':'Review Past applications in Settings → Connections. Check the original email before applying again.',
         'connection':'Open Connections to restore sign-in or validate the affected platform flow. Enabling a setting alone cannot validate access.',
@@ -429,20 +512,26 @@ def hold(store, job, reason, detail='', stage='application', at=None):
 
 def clear(store,job_id):store.db.execute('DELETE FROM job_holds WHERE job_id=?',(job_id,))
 
-def annotate(store,jobs):
+def annotate(store,jobs,*,ashby_snapshot=None):
     # Display one consistent alias-hold view for this request. Transport checks
     # continue to query current durable state immediately before every write.
     from .ashby_guard import screening_snapshot
-    ashby_snapshot=screening_snapshot(store)
+    ashby_snapshot=ashby_snapshot or screening_snapshot(store)
     for job in jobs:
+        alias_reason=ashby_snapshot.reason(job)
+        if alias_reason and job.get('status') in {'discovered','blocked','prepared'} and not job.get('decision'):
+            from .presentation import job_display
+            job['hold']={'reason':alias_reason,'category':'review','stage':'screening','retry_at':None,'next_action':REASON_GUIDANCE[alias_reason][1]}
+            job['reason']=alias_reason
+            job.update(job_display({**job,'status':'blocked','reason':alias_reason}))
+            if alias_reason=='already_applied_alias':
+                job.update(display_status='confirmed',status_label='Already applied')
+            continue
         if job.get('status')!='blocked':continue
         row=store.db.execute('SELECT * FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
         if row:
             job['hold']={**json.loads(row['evidence']),'reason':row['reason'],'retry_at':row['retry_at'],'retry_count':row['retry_count']}
-            ashby_uncertain=ashby_snapshot.blocks(job)
-            if ashby_uncertain:
-                job['hold'].update(reason='ashby_draft_uncertain',category='review',retry_at=None,next_action=REASON_GUIDANCE['ashby_draft_uncertain'][1])
-            elif row['reason']=='ashby_draft_save_failed':
+            if row['reason']=='ashby_draft_save_failed':
                 # Old transient evidence must not advertise a retry that is no longer safe.
                 job['hold'].update(category='review',retry_at=None,next_action=REASON_GUIDANCE[row['reason']][1])
     return jobs
@@ -462,6 +551,9 @@ def recheck(store,job_id):
     except (ValueError,TypeError):return {'ready':False,'reason':'invalid_posting'}
     if not isinstance(job,dict) or job.get('id')!=job_id or not isinstance(job.get('description'),str):
         return {'ready':False,'reason':'invalid_posting'}
+    from .ashby_guard import screening_snapshot
+    alias_reason=screening_snapshot(store).reason(job)
+    if alias_reason:return {'ready':False,'reason':alias_reason}
     from .policy import eligible
     try:eligible(job,store.settings(),store.facts())
     except Blocked as error:

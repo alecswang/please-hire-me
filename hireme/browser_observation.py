@@ -19,7 +19,7 @@ ACTIONS = 'button,a[href],input[type=submit],[role=button]:not(button)'
 
 def retry_dom_read(page,read,*,checkpoint=None,timeout=5):
     """Reobserve after a navigation replaces the document; never retry actions."""
-    from playwright.sync_api import Error
+    from patchright.sync_api import Error
     deadline=time.monotonic()+timeout
     while True:
         if checkpoint:checkpoint()
@@ -150,7 +150,19 @@ OBSERVE = r"""({controlsSelector,actionsSelector}) => {
      required=required||group.some(n=>n.required||n.getAttribute('aria-required')==='true');
      value=group.filter(n=>n.checked||n.getAttribute('aria-checked')==='true').map(n=>choices[group.indexOf(n)]).join('; ');
    }else if(type==='checkbox'){
-     choices=['Yes','No'];value=e.checked||e.getAttribute('aria-checked')==='true'?'Yes':'No';
+     const race=e.id.endsWith('-ethnicityMulti');
+     const root=race?(e.closest('[data-fkit-id="personalInfoUS--ethnicityMulti"],[data-automation-id="formField-ethnicityMulti"]')||wrapper(e)):null;
+     if(root){
+       if(seen.has(root))return;
+       seen.add(root);
+       const group=controls.filter(n=>root.contains(n)&&n.id.endsWith('-ethnicityMulti')&&visible(n)&&!n.disabled);
+       type='checkbox-group';indices=group.map(n=>controls.indexOf(n));
+       choices=group.map(n=>labelled(n)||clean(n.innerText));native=group.map(n=>n.id);
+       value=group.filter(n=>n.checked||n.getAttribute('aria-checked')==='true').map(n=>choices[group.indexOf(n)]).join('; ');
+       required=required||group.some(n=>n.required||n.getAttribute('aria-required')==='true');
+     }else{
+       choices=['Yes','No'];value=e.checked||e.getAttribute('aria-checked')==='true'?'Yes':'No';
+     }
    }else if(type==='select'){
      const opts=Array.from(e.options).filter(n=>!n.disabled&&n.value);
      choices=opts.map(n=>clean(n.textContent));native=opts.map(n=>n.value);
@@ -182,12 +194,15 @@ OBSERVE = r"""({controlsSelector,actionsSelector}) => {
      .map(id=>document.getElementById(id)).filter(n=>n&&!(datePart&&n.id.startsWith('helpText-'))&&
        !n.matches('[role=alert],[role=log],.select__placeholder,[data-automation-id=promptAriaInstruction],[data-automation-id=promptSelectionLabel]'));
    const agreement=type==='checkbox'?e.closest('[data-fkit-id="termsAndConditions--null"]'):null;
+   const ethnicity=type==='checkbox'?e.closest('[data-fkit-id="personalInfoUS--hispanicOrLatino"]'):null;
    if(agreement&&!descriptions.includes(agreement))descriptions.push(agreement);
    const help=clean(descriptions.map(n=>n.textContent).join(' '));
    const helpLinks=descriptions.flatMap(n=>Array.from(n.querySelectorAll('a[href]')).map(a=>({text:clean(a.textContent),url:a.href})));
    fields.push({index,indices,form_index:e.form?Array.from(document.forms).indexOf(e.form):-1,
      ref:ref(e),refs:indices.map(i=>ref(controls[i])),label:clean(title),type,
      options:choices,...(native.length?{option_values:native}:{}),required:!!required,
+     ...(ethnicity?{workday_field:ethnicity.getAttribute('data-fkit-id')}:
+        type==='checkbox-group'?{workday_field:'personalInfoUS--ethnicityMulti'}:{}),
      ...(type==='combobox'?{options_visible:options(e).length>0}:{}),
      ...(e.matches('[data-uxi-widget-type=selectinput]')?{workday_prompt:true,
        prompt_ref:{id:field?.getAttribute('data-fkit-id')||'',automation:field?.getAttribute('data-automation-id')||''},
@@ -225,6 +240,8 @@ OBSERVE = r"""({controlsSelector,actionsSelector}) => {
 def identity(field):
     data={k: field.get(k) for k in ('label','type','ref','section','section_entry',
         'required','min','max','maxlength','date_format','help_text','help_links')}
+    if field.get('workday_field'):
+        data['workday_field']=field['workday_field']
     if field.get('workday_prompt') and field.get('prompt_ref',{}).get('automation'):
         data['ref']=field['prompt_ref']
     return digest(data)

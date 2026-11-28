@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 import tempfile
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from .util import Blocked,canonical_url,now
 
@@ -16,9 +18,23 @@ def needs_details(job):
     return bool(tokens(text)) and tokens(text)<=metadata
 
 
+def greenhouse_discovery_read(job):
+    return (job.get('source','') in {'simplify:internships','simplify:new-grad','tech-internships:summer'} and job.get('host') in {
+        'job-boards.greenhouse.io','job-boards.eu.greenhouse.io'}
+        and re.fullmatch(r'/[A-Za-z0-9_-]+/jobs/\d+/?',urlsplit(job['url']).path) is not None)
+
+
 def inspect(store,job):
     from .ats_adapters import adapter_for
     adapter=adapter_for(job)
+    public=getattr(adapter,'public_posting',None)
+    if greenhouse_discovery_read(job):
+        public=getattr(adapter,'read_discovered_posting',None)
+    if public:
+        official=public(job,checkpoint=store.checkpoint,deadline=getattr(store,'run_deadline',None))
+        if official:
+            store.checkpoint()
+            return {**official,'_employer_posting_read':now()}
     workday=job['host'].endswith('.myworkdayjobs.com')
     navigation,text=((job['url'],None) if workday else
                      adapter.navigation(job,checkpoint=store.checkpoint,deadline=getattr(store,'run_deadline',None)))
@@ -66,15 +82,47 @@ def inspect(store,job):
 def refresh_candidates(store,rows,settings,limit):
     """Details reads are bounded separately and never count as applications."""
     import json
-    from .job_holds import ready,hold
-    from .policy import listing_scope
+    from .ats_adapters import GreenhouseAdapter
+    from .job_holds import ready,hold,pending_write_jobs
+    from .ashby_guard import screening_snapshot
+    from .policy import check_degree,employment_kind,listing_scope
+    from .retry_authorization import safe_state
     read=0
+    ashby_snapshot=screening_snapshot(store)
+    pay_checked_after=(datetime.now(timezone.utc)-timedelta(hours=12)).isoformat()
+    pending_writes=pending_write_jobs(store)
     for row in rows:
-        job=json.loads(row['payload'])
-        if not needs_details(job) or not ready(store,job):continue
-        try:listing_scope(job,settings,metadata=True)
-        except Blocked:continue
         if read>=limit:break
+        job=json.loads(row['payload'])
+        stale=(job['host']=='jobs.ashbyhq.com' and store.db.execute(
+            "SELECT 1 FROM job_holds WHERE job_id=? AND reason='posting_changed_review'",(job['id'],)).fetchone())
+        if not (needs_details(job) or stale):
+            # The ordinary eligibility pass already checked public listing text.
+            # Read a separate rate disclosure only for a matching part-time role
+            # held at screening by the applicant's hourly floor.
+            if (settings['min_hourly_usd'] and job.get('source','').startswith('gh:')
+                    and (job.get('_greenhouse_form_pay_checked') or '') < pay_checked_after
+                    and employment_kind(job)=='part-time' and job['id'] not in pending_writes
+                    and store.db.execute("""SELECT 1 FROM job_holds WHERE job_id=? AND reason='compensation_unknown'
+                        AND category='eligibility' AND json_extract(evidence,'$.stage')='screening'""",(job['id'],)).fetchone()
+                    and safe_state(store,job['id'])):
+                store.checkpoint();read+=1
+                try:
+                    verified=GreenhouseAdapter().read_discovered_posting(job, form_pay=True,
+                        checkpoint=store.checkpoint, deadline=getattr(store,'run_deadline',None))
+                except Blocked as error:
+                    if error.reason in {'paused','cycle_timeout'}:raise
+                    store.event('posting_details_unavailable',job['id'],{'reason':error.reason})
+                else:
+                    if verified:
+                        store.upsert_job({**verified,'_employer_posting_read':now()})
+                        store.event('posting_details_read',job['id'],{'run_id':store.active_run_id,'source':'anonymous_employer_form_pay'})
+            continue
+        if not ready(store,job,ashby_snapshot=ashby_snapshot):continue
+        try:
+            listing_scope(job,settings,metadata=True)
+            check_degree(job,store.facts(),title_only=True)
+        except Blocked:continue
         store.checkpoint();read+=1
         try:
             verified=inspect(store,job)

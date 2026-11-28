@@ -209,6 +209,7 @@ def verify(browser,answer):
 
 def fill(browser,answer):
     from .ats_widgets import select_combobox_exact
+    from .form_interaction import enter_text, pace
     field=answer['field'];values=json.loads(answer['value']);path=field['ashby_path']
     prior=browser.preparing;browser.preparing=True
     try:
@@ -232,7 +233,9 @@ def fill(browser,answer):
             select_combobox_exact(browser,row.locator('input[role=combobox]'),
                                   {'label':'School','options':field['school_options']},item['schoolName'])
             for key in ('degree','major'):
-                if key in item:row.locator('[id='+json.dumps(path+'-'+key)+']').fill(item[key])
+                if key in item:
+                    pace(browser)
+                    enter_text(browser,row.locator('[id='+json.dumps(path+'-'+key)+']'),item[key])
             if 'isCurrent' in item:
                 checkbox=row.locator('input[type=checkbox]')
                 # An untouched unchecked control has no isCurrent property in

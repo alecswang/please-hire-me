@@ -8,6 +8,7 @@ import shutil
 import time
 from urllib.parse import urlsplit, parse_qsl
 
+from . import form_interaction
 from .answers import resolve,page_requires_manual_work,field_key
 from .discovery import ATS_HOSTS,PORTAL_HOSTS
 from .util import ASHBY_TENANT,Blocked,digest,private_dir,public_host,safe_document,textarea_value
@@ -144,7 +145,7 @@ SNAPSHOT=r"""selector => {
   let type=el.tagName==='SELECT'?'select':el.tagName==='TEXTAREA'?'textarea':el.getAttribute('role')==='combobox'?'combobox':el.type||'text';
   const leverLocation=el.matches('input.location-input[name=location]')&&
     !!el.parentElement.querySelector('input[type=hidden][name=selectedLocation]')&&!!el.parentElement.querySelector('.dropdown-results');
-  if(leverLocation)type='combobox';
+  if(leverLocation || el.matches('input.ashby-application-form-input-autocomplete'))type='combobox';
   let indices=[index]; let question=label(el); let options=[]; let value=el.value||'';
   let required=el.required||el.getAttribute('aria-required')==='true'||/[\*✱]/.test(question);
   const ashbyHeading=el.closest('fieldset')?.querySelector('.ashby-application-form-question-title')||el.closest('.ashby-application-form-field-entry')?.querySelector('.ashby-application-form-question-title');
@@ -211,6 +212,7 @@ CONFIRMED=re.compile(
     r"(?:our|the) team will carefully review your r[eé]sum[eé] and qualifications\b|"
     r"(?:your |the )?application (?:has been |was )?(?:successfully )?(?:submitted|received)\b|"
     r"we(?: (?:have |have successfully |successfully )?|['’]ve (?:successfully )?)received your application\b|"
+    r"we now have your application\s+and will review it\b|"
     r"you have successfully applied\b)",re.I)
 INCOMPLETE_SUBMISSION=re.compile(
     r"\bwe(?:(?: have (?:not(?: yet)?|never)|['’]ve (?:not(?: yet)?|never)| haven['’]t(?: yet)?) (?:successfully )?received| (?:did not|didn['’]t|never) receive) your application\b|"
@@ -295,7 +297,7 @@ class Browser:
         self.captcha_command_active=False;self.captcha_deferred_route=None
 
     def __enter__(self):
-        from playwright.sync_api import sync_playwright
+        from patchright.sync_api import sync_playwright
         self.playwright=sync_playwright().start()
         s=self.store.settings(); profile=getattr(self,'profile_directory',None) or private_dir(self.store.root/"browser")
         kwargs={"headless":s["headless"],"accept_downloads":False,"service_workers":"block"}
@@ -307,7 +309,7 @@ class Browser:
             if not executable:
                 self.playwright.stop();raise Blocked('browser_unavailable','Install the system Chromium package')
             kwargs['executable_path']=executable
-        try:self.context=self.playwright.chromium.launch_persistent_context(str(profile),**kwargs)
+        try:self.context=self.playwright.chromium.launch_persistent_context(user_data_dir=str(profile),**kwargs)
         except Exception:
             self.playwright.stop(); raise Blocked("browser_unavailable","Install Chrome or choose Chromium in settings; close the dedicated sign-in window")
         self.context.set_default_timeout(15000)
@@ -727,7 +729,8 @@ class Browser:
           !document.querySelector('[aria-busy="true"]') &&
           (document.querySelector('form,input:not([type=hidden]),textarea,select') ||
            Array.from(document.querySelectorAll('a,button')).some(e=>/^apply/i.test(e.textContent.trim())) ||
-           /no longer|expired|not found|sign in|log in|captcha/i.test(document.body.innerText))""",timeout=20000)
+           document.querySelector('iframe[src*="bframe"],iframe[src*="hcaptcha"]') ||
+           /no longer|expired|not found|sign in|log in|captcha|verification code|security code/i.test(document.body.innerText))""",timeout=20000)
         # Network idle is a bounded hydration aid, not a requirement on analytics-heavy sites.
         with contextlib.suppress(Exception):self.page.wait_for_load_state('networkidle',timeout=4000)
         if self.ashby_draft:self._wait_ashby_ready()
@@ -736,7 +739,7 @@ class Browser:
         # Ashby's client can replace a renamed tenant after the old page has
         # already satisfied DOM readiness. Wait for a coherent current page,
         # not an old Apply link followed by a transient empty document.
-        from playwright.sync_api import Error as RenderingError
+        from patchright.sync_api import Error as RenderingError
         deadline=time.monotonic()+10;redirect=None
         navigation_names=re.compile(r'^(?:apply(?: now| for this job)?|application)$',re.I)
         while True:
@@ -756,6 +759,7 @@ class Browser:
                 # DOM controls can precede the official form response. Native
                 # field identities must be available before taking a snapshot.
                 if self.page.url==url and (posting_read and (fields or entry) or stopped):return
+                if form_interaction.verification_prompt(self.page,email_codes=True):return
             except Blocked as error:
                 if error.reason!='unexpected_redirect':raise
                 redirect=error
@@ -776,6 +780,15 @@ class Browser:
             self.post_submit_denial_recorded=True
 
     def _guard(self,job,allow_verification=False):
+        try:
+            return self._inspect_page(job,allow_verification)
+        except form_interaction.VerificationPrompt as prompt:
+            if self.attempted or self.current_host not in form_interaction.HOSTS:raise
+            form_interaction.wait_for_operator(self,prompt,self.store.checkpoint)
+        from .browser_observation import retry_dom_read
+        return retry_dom_read(self.page,lambda:self._inspect_page(job,allow_verification),checkpoint=self.store.checkpoint)
+
+    def _inspect_page(self,job,allow_verification):
         if not self.attempted:self.store.checkpoint()
         final_grant=self.ashby_submission or self.native_submission
         if self.denied_write and not (self.attempted and final_grant and final_grant.used):
@@ -791,35 +804,21 @@ class Browser:
             # Redirect URLs may carry one-use codes or signed query parameters.
             raise Blocked("unexpected_redirect",'Destination host changed to '+str(host or 'unknown'))
         if self.ashby_draft and not self.attempted:self.ashby_draft.bind_page(url)
+        manual_codes=self.current_host in form_interaction.HOSTS
+        prompt=form_interaction.verification_prompt(self.page,email_codes=manual_codes)
+        if prompt:raise prompt
         if self.page.locator('input[type=password]').count():raise Blocked("account_blocked")
-        # Passive CAPTCHA scoring can preload a hidden challenge frame. Only
-        # an exposed widget/challenge requires human intervention.
-        captcha_frames=self.page.locator('iframe[src*="bframe"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"]')
-        # Playwright considers opacity:0 visible. Verification clients can mount
-        # a transparent frame (or parent) while a passive check is pending.
-        # Recheck each outcome poll so a subsequently exposed challenge stops us.
-        # Read the whole selection in one DOM operation. Receipt rendering can
-        # remove/reorder frames between separate locator visibility/style calls.
-        if captcha_frames.evaluate_all('''frames=>frames.some(frame=>{
-            const box=frame.getBoundingClientRect(),style=getComputedStyle(frame);
-            if(!box.width||!box.height||style.visibility==='hidden'||style.visibility==='collapse')return false;
-            for(let node=frame;node;node=node.parentElement){
-                if(Number(getComputedStyle(node).opacity)===0)return false;
-            }
-            return true;
-        })'''):
-            raise Blocked("captcha_blocked")
         text=self.page.locator('body').inner_text(timeout=5000)
         if re.search(r"(?:job|position|posting).{0,40}(?:no longer available|no longer accepting|has expired|has been filled|(?:was )?not found)",text,re.I):raise Blocked("expired_posting")
         if LOGIN.search(text) and not (allow_verification and self._email_verification(text)):raise Blocked("account_or_verification_blocked")
         if page_requires_manual_work(text):raise Blocked("human_work_sample")
         return text
 
-    def _wait_submission_outcome(self,job,accept_verification=True):
-        from playwright.sync_api import Error as BrowserError
+    def _waitpatchright.sync_api(self,job,accept_verification=True):
+        from patchright.sync_api import Error as BrowserError
         # ATS processing routinely exceeds one second, especially on the Pi.
         deadline=time.monotonic()+45
-        human_deadline=None;phase=None;result='interrupted';handoff=None
+        human_deadline=None;challenge_reason=None;phase=None;result='interrupted';handoff=None
         def announce(value,seconds):
             self.store.event('human_verification',self.aid,{'phase':value,'job_id':job['id'],
                 'run_id':getattr(self.store,'active_run_id',None),'expires_at':time.time()+seconds})
@@ -845,39 +844,43 @@ class Browser:
                     self.page.wait_for_timeout(100)
                     continue
                 except Blocked as error:
-                    if error.reason!='captcha_blocked' or not final_grant:raise
-                    if final_grant.used:
+                    if error.reason not in {'captcha_blocked','email_verification_required'} or not final_grant:raise
+                    if final_grant.used and error.reason=='captcha_blocked':
                         # A closing verification frame can outlive the native
                         # submit response. Observe the existing request only;
                         # never offer or authorize a second submission.
-                        if phase!='checking_receipt':
-                            deadline=time.monotonic()+45;announce('checking_receipt',45);phase='checking_receipt'
                         text=self.page.locator('body').inner_text(timeout=5000)
                         received=(self._native_submission_acknowledged() and submission_receipt(text,self.receipt_baseline)
                                   and not self.page.locator('input[type=email]').count())
-                        if received or final_grant.failed or time.monotonic()>=deadline:
-                            result='outcome_check_complete';return text
-                        self.page.wait_for_timeout(250)
-                        continue
+                        if received or final_grant.failed or self.current_host not in form_interaction.HOSTS or not self.human_verification_seconds:
+                            if phase!='checking_receipt':
+                                deadline=time.monotonic()+45;announce('checking_receipt',45);phase='checking_receipt'
+                            if received or final_grant.failed or time.monotonic()>=deadline:
+                                result='outcome_check_complete';return text
+                            self.page.wait_for_timeout(250)
+                            continue
                     if not self.human_verification_seconds:raise
+                    challenge_reason=error.reason
                     if human_deadline is None:
                         human_deadline=time.monotonic()+self.human_verification_seconds
-                        if self.ashby_submission:self.ashby_submission.write_deadline=human_deadline
-                        else:
+                        if not final_grant.used and self.ashby_submission:self.ashby_submission.write_deadline=human_deadline
+                        elif not final_grant.used:
                             final_grant.deadline=human_deadline
                             final_grant.boundary.deadline=human_deadline
                     remaining=human_deadline-time.monotonic()
+                    if final_grant.used:self.store.checkpoint()
                     if remaining<=0:
-                        result='timed_out';raise Blocked('captcha_blocked') from None
+                        result='timed_out';raise form_interaction.verification_timeout(error.reason) from None
                     if phase!='challenge':
+                        form_interaction.notify_operator(self.page,error.reason,round(remaining))
                         announce('challenge',remaining);phase='challenge'
-                        with contextlib.suppress(Exception):self.page.bring_to_front()
-                        if self.store.settings()['human_verification_handoff'] and handoff is None:
+                        if not final_grant.used and error.reason=='captcha_blocked' and self.store.settings()['human_verification_handoff'] and handoff is None:
                             from .captcha_handoff import Handoff
-                            handoff=Handoff(self,time.time()+remaining)
+                            handoff=Handoff(self,time.time()+remaining,job)
                     # Only a person in the existing visible browser completes
                     # verification. The worker never interacts with the widget.
-                    self.page.wait_for_timeout(250)
+                    if isinstance(error,form_interaction.VerificationPrompt):error.wait_slice(remaining)
+                    else:self.page.wait_for_timeout(250)
                     continue
                 if phase=='challenge':
                     if not final_grant.used:
@@ -887,7 +890,7 @@ class Browser:
                         # dispatched instead of closing the browser after 45s.
                         self.store.checkpoint()
                         if time.monotonic()>=human_deadline:
-                            result='timed_out';raise Blocked('captcha_blocked')
+                            result='timed_out';raise form_interaction.verification_timeout(challenge_reason)
                         self.page.wait_for_timeout(250)
                         continue
                     deadline=time.monotonic()+45
@@ -909,6 +912,8 @@ class Browser:
                     'job_id':job['id'],'run_id':getattr(self.store,'active_run_id',None),'expires_at':time.time()})
 
     def _email_verification(self, text):
+        # Ashby and Lever keep codes in the browser's manual prompt path.
+        if self.current_host in form_interaction.HOSTS:return False
         return bool(re.search(r'verification code was sent.{0,300}to submit your application',text,re.I|re.S)
                     and self.page.get_by_label('Security code',exact=True).count())
 
@@ -932,6 +937,27 @@ class Browser:
         grant.deadline=0;grant.boundary.deadline=0
         self.store.event('native_submission_not_dispatched',self.aid,{'platform':'lever'})
         return True
+
+    def _close_undispatched_submit(self, job, *, ashby_captcha=False):
+        if self._close_undispatched_lever_submit():
+            return 'Lever'
+        if not ashby_captcha:
+            return None
+        from .ashby_submission import AshbySubmission
+        grant=self.ashby_submission
+        if (not self.attempted or self.current_host!='jobs.ashbyhq.com' or self.test_url
+                or not isinstance(grant,AshbySubmission) or grant.aid!=self.aid
+                or grant.draft.job['id']!=job['id'] or grant.draft.job['url']!=job['url']
+                or grant.used or grant.request_signature is not None or grant.response_seen):
+            return None
+        # Close the exact final grant before another browser call can deliver
+        # a late verification callback. Draft autosaves have their own fence.
+        grant.write_deadline=0
+        from .application_evidence import VERSION
+        from .util import application_identity
+        self.store.event('native_submission_not_dispatched',self.aid,{
+            'platform':'ashby','evidence_version':VERSION,'posting_identity':list(application_identity(job['url']))})
+        return 'Ashby'
 
     def _continue_email_verification(self,job,submit):
         if not self.store.settings()['gmail_verification']:
@@ -1032,13 +1058,18 @@ class Browser:
             fields=snapshot(self,fields)
         return fields
 
-    def _snapshot(self):
+    def _snapshot(self,*,inspect_locations=True):
         fields=self._raw_snapshot()
         # Custom dropdown option enumeration is a read task, before any personal value is filled.
         for f in fields:
             self.store.checkpoint()
             if f['type']=='combobox':
                 el=self._control(f)
+                if not inspect_locations and field_key(f['label'])=='location' and f.get('ref',{}).get('tag')=='input':
+                    # Searching again can clear the provider ID even if we
+                    # restore the same displayed text. Read the selected value.
+                    f['value']=el.input_value()
+                    continue
                 if f.get('lever_location'):
                     if self.current_host not in {'jobs.lever.co','jobs.eu.lever.co'} and not self.test_url:
                         raise Blocked('unsupported_widget',f['label'])
@@ -1222,7 +1253,8 @@ class Browser:
         return entry
 
     def _fill(self,answer):
-        f=answer['field']; value=answer['value']; controls=self.page.locator(CONTROLS)
+        f=answer['field']; value=answer['value']
+        form_interaction.pace(self)
         if f['type']=='ashby_education':
             from .ashby_education import fill
             return fill(self,answer)
@@ -1243,7 +1275,9 @@ class Browser:
             select_combobox_exact(self,el,f,value)
         else:
             if f['type']!='textarea' and '\n' in value:raise Blocked('invalid_single_line_answer',f['label'])
-            el.fill(value)
+            if f['type'] in {'text','textarea','email','tel','url','search','number'}:
+                form_interaction.enter_text(self,el,textarea_value(value) if f['type']=='textarea' else value)
+            else:el.fill(value)
 
     def _fill_ashby_answer(self,answer):
         """Commit each approved field before the next native autosave starts."""
@@ -1307,7 +1341,7 @@ class Browser:
             return self._verify(answers,documents,fields)
 
     def _verify(self,answers,documents,fields):
-        fresh=self._snapshot()
+        fresh=self._snapshot(inspect_locations=False) if self.current_host=='jobs.ashbyhq.com' else self._snapshot()
         body=self.page.locator('body').inner_text()
         def remaining(items):return self._pending_verification_fields(items,documents,body)
         compared=self._filled_number_fields(fields,fresh,answers)
@@ -1368,7 +1402,14 @@ class Browser:
         # worker recovery. Never modify another session's marker.
         self.ashby_draft_fence=None
         try:
-            return self._apply(job,live=live)
+            outcome=self._apply(job,live=live)
+            if job['host'] in form_interaction.HOSTS and outcome in {'unknown','not_submitted'}:
+                form_interaction.log_failure(self,job,outcome)
+            return outcome
+        except Exception as error:
+            if job['host'] in form_interaction.HOSTS:
+                form_interaction.log_failure(self,job,getattr(error,'reason',type(error).__name__))
+            raise
         finally:
             if self.ashby_draft_fence:
                 from .ashby_guard import finish
@@ -1411,6 +1452,8 @@ class Browser:
             from .prior_applications import preflight
             preflight(self.store,job)
         self.current_host=job['host']
+        if live and self.current_host in form_interaction.HOSTS and not self.test_url:
+            self.human_verification_seconds=self.store.settings()['human_verification_wait_seconds']
         from .ashby_drafts import AshbyDraft
         self.ashby_draft=AshbyDraft(self.store,job) if self.current_host=='jobs.ashbyhq.com' and not self.test_url else None
         if self.test_url:self.current_host=urlsplit(self.test_url).hostname
@@ -1423,18 +1466,27 @@ class Browser:
                 raise Blocked('unsupported_form','Automatic applying for this portal needs reviewed native submission support; open the job link to finish manually')
         from .ats_adapters import adapter_for
         adapter=adapter_for(job)
+        public=getattr(adapter,'public_posting',None)
+        official=public(job,checkpoint=self.store.checkpoint,deadline=getattr(self.store,'run_deadline',None)) if public and not self.test_url else None
+        if official:job=official
         navigation,verified_posting=adapter.navigation(job,checkpoint=self.store.checkpoint,deadline=getattr(self.store,'run_deadline',None)) if not self.test_url else (job['url'],None)
+        if official:verified_posting=job['description']
+        public_questions=getattr(adapter,'check_public_questions',None)
+        if public_questions and not self.test_url:
+            corrected=public_questions(job,checkpoint=self.store.checkpoint,deadline=getattr(self.store,'run_deadline',None),
+                                       facts=self.store.facts(),settings=self.store.settings())
+            if corrected:job=corrected;verified_posting=corrected['description']
         try:
             self.page.goto(navigation,wait_until='domcontentloaded',timeout=45000)
             if not self.test_url and urlsplit(self.page.url).hostname!=urlsplit(navigation).hostname and hasattr(adapter,'embedded'):
                 # The board forwarded to a custom careers site. Nothing was filled;
                 # open the same application on the ATS's own embedded form.
                 navigation,verified_posting=adapter.embedded(job,checkpoint=self.store.checkpoint,deadline=getattr(self.store,'run_deadline',None))
-                self.current_host=urlsplit(navigation).hostname
+                spatchright.sync_apilsplit(navigation).hostname
                 self.page.goto(navigation,wait_until='domcontentloaded',timeout=45000)
         except Exception as error:
             # Only the initial read navigation is classified for delayed retry.
-            from playwright.sync_api import TimeoutError as NavigationTimeout, Error as NavigationError
+            from patchright.sync_api import TimeoutError as NavigationTimeout, Error as NavigationError
             self.store.checkpoint()
             code=re.search(r'net::(ERR_[A-Z_]+)',str(error))
             transient={'ERR_NAME_NOT_RESOLVED','ERR_CONNECTION_RESET','ERR_CONNECTION_CLOSED','ERR_TIMED_OUT','ERR_NETWORK_CHANGED','ERR_EMPTY_RESPONSE','ERR_ADDRESS_UNREACHABLE'}
@@ -1444,11 +1496,11 @@ class Browser:
                 self.store.event('navigation_destination_unavailable',job['id'],{'host':destination})
                 raise Blocked('navigation_failed','Initial public posting destination could not be resolved; no fields were filled') from None
             if isinstance(error,NavigationTimeout) or isinstance(error,NavigationError) and code and code[1] in transient:
-                raise Blocked('navigation_failed','Initial posting navigation failed before filling or submission') from error
+             patchright.sync_apiavigation_failed','Initial posting navigation failed before filling or submission') from error
             if isinstance(error,NavigationError):
                 raise Blocked('posting_navigation_review','Initial posting read failed ('+(code[1] if code else 'browser navigation error')+'); review the job link before retrying') from error
             raise
-        from playwright.sync_api import TimeoutError as RenderingTimeout
+        from patchright.sync_api import TimeoutError as RenderingTimeout
         try:self._wait_ready()
         except RenderingTimeout:
             self.store.checkpoint()
@@ -1590,7 +1642,9 @@ class Browser:
                     if error.reason=='model_budget_exhausted':budget_error=error
                     if error.reason in PROVIDER_FAILURES or error.reason=='model_budget_exhausted':
                         from .page_answers import RECOVERABLE
-                        pending=[(f,error.reason if reason in RECOVERABLE else reason) for f,reason in pending]
+                        from .field_context import protected_from_model,model_derivable
+                        pending=[(f,error.reason if reason in RECOVERABLE and (not protected_from_model(f) or model_derivable(f)) else reason)
+                                 for f,reason in pending]
                     else:raise
             if pending:
                 # Only genuine remaining gaps reach the user. Do not flash
@@ -1630,6 +1684,8 @@ class Browser:
                     self.ashby_preflight_fields=digest(self.ashby_draft.field_metadata())
                     from .ashby_attachments import _Attachments
                     _Attachments(self,preflight=True)
+            if self.ashby_draft:
+                documents.sort(key=lambda d:d['kind']!='resume')
             for d in documents:
                 path=safe_document(self.store.root/'documents'/d['filename'],self.store.root/'documents')
                 if hashlib.sha256(path.read_bytes()).hexdigest()!=d['hash']:raise Blocked('document_tampered')
@@ -1649,6 +1705,7 @@ class Browser:
                     if control.get_attribute('id')=='resume-upload-input':
                         from .lever_resume import LeverResume
                         self.lever_resume=LeverResume(self,d)
+                form_interaction.pace(self)
                 control.set_input_files(str(path))
             if documents:
                 with contextlib.suppress(Exception):self.page.wait_for_load_state('networkidle',timeout=8000)
@@ -1676,6 +1733,7 @@ class Browser:
                 self.store.event('field_filling',job['id'],{'label':a['field']['label']})
                 if live and self.ashby_draft:self._fill_ashby_answer(a)
                 else:self._fill(a)
+                if self.current_host in form_interaction.HOSTS:self._guard(job)
                 # A parent answer can synchronously reveal another question or
                 # replace controls. Stop using the old plan immediately. The
                 # verification/re-resolution below inspects the new questions
@@ -1734,11 +1792,12 @@ class Browser:
             before=private_dir(self.store.root/'screenshots')/(self.aid+'-before.jpg')
             self.page.screenshot(path=str(before),type='jpeg',full_page=True)
             if not live:return 'prepared'
+            self._guapatchright.sync_api
             if not submit.is_enabled():raise Blocked('submit_disabled')
             if (self.current_host in {'jobs.lever.co','jobs.eu.lever.co'} or self.test_url) and self.page.locator('input#hcaptchaResponseInput[name="h-captcha-response"]').count():
                 # A blocked or unavailable SDK leaves Lever's type=button inert.
                 # This is a preflight failure, not an uncertain employer attempt.
-                from playwright.sync_api import TimeoutError as VerificationTimeout
+                from patchright.sync_api import TimeoutError as VerificationTimeout
                 try:self.page.wait_for_function("()=>typeof window.hcaptcha?.execute==='function'",timeout=LEVER_VERIFICATION_TIMEOUT)
                 except VerificationTimeout:raise Blocked('posting_fetch_failed','Employer verification client did not load; no final submission was attempted') from None
             # The committed intent is immediately before the only final click.
@@ -1787,8 +1846,8 @@ class Browser:
                            and self._native_submission_acknowledged())
                 outcome='not_submitted' if REJECTED.search(text) else 'confirmed' if confirmed else 'awaiting_verification' if self._email_verification(text) else 'unknown'
                 if outcome=='confirmed':self._record_native_receipt(job,text)
-                if outcome=='unknown' and self._close_undispatched_lever_submit():
-                    outcome='not_submitted';text='No final Lever application request was dispatched; the native submission grant has been closed.'
+                if outcome=='unknown' and (closed_platform:=self._close_undispatched_submit(job)):
+                    outcome='not_submitted';text=f'No final {closed_platform} application request was dispatched. The submission grant was closed.'
                 # Employer errors/receipts often appear below a long posting.
                 evidence=text if outcome=='awaiting_verification' or len(text)<=4000 else text[:2000]+'\n…\n'+text[-2000:]
                 if outcome=='awaiting_verification':
@@ -1810,9 +1869,9 @@ class Browser:
                 if outcome and outcome[0]=='submitting':
                     # Persist uncertainty before attempting optional evidence:
                     # a dead page or failed capture must never lose the intent.
-                    undispatched=self._close_undispatched_lever_submit()
+                    undispatched=self._close_undispatched_submit(job,ashby_captcha=reason=='captcha_blocked')
                     self.store.finish(self.aid,'not_submitted' if undispatched else 'unknown',
-                        'No final Lever application request was dispatched; the native submission grant has been closed.' if undispatched
+                        f'No final {undispatched} application request was dispatched. The submission grant was closed.' if undispatched
                         else f'{type(e).__name__}'+(f' ({reason})' if reason else '')+': outcome requires verification')
                     screenshot=self.store.root/'screenshots'/(self.aid+'-after.jpg')
                     screenshot_name=self._outcome_screenshot(screenshot)

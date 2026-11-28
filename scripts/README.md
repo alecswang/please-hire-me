@@ -12,6 +12,7 @@ Run current commands from the repository root with `.venv/bin/python -m hireme`;
 | `ashby_form_fields.sh` | Validate slugs and inspect public form fields through structured GraphQL |
 | `tracker_companies.py` | Extract explicit company wikilinks from a supplied tracker |
 | `fetch_hn_hiring.sh` | Read-only public HN research |
+| `deploy_runtime.sh` | Deploy this checkout as the local unattended runtime: new snapshot, stable `runtime` link, dashboard restart, rollout recommission and schedule install. Never changes the pause setting |
 | `check_release_artifacts.py` | Reject private file classes, duplicate/unsafe paths, links and special files in source archives and wheels |
 | `check_install_artifact.py` | Install each supplied wheel outside the checkout and verify dependencies, CLI startup, bundled assets, conservative onboarding and history restoration |
 

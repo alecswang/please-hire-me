@@ -130,7 +130,7 @@ def test_unlimited_native_history_still_rejects_unreadable_completed_dates(store
 
 
 def test_native_browser_transport_uses_fresh_browser_csrf_and_requires_exact_write_grant(store):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     origin='https://'+NVIDIA
     seen=[]
     with sync_playwright() as playwright:
@@ -317,7 +317,7 @@ def test_pending_record_reconciliation_rebuilds_same_approval_and_reads_without_
 
 
 def test_native_upload_abort_is_bounded_and_marks_sent_intent_unknown_without_replay(store,job,monkeypatch):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     from hireme.workday_flow import NativeFlow
     from hireme.workday_nvidia import NvidiaNativeDriver
     from hireme.workday_state import DraftJournal,DraftObservation

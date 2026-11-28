@@ -10,7 +10,7 @@ from tests.test_connected_workspace_ui import dashboard
 @pytest.mark.parametrize('width',[320,1440])
 @pytest.mark.parametrize('stale',[False,True])
 def test_authenticated_handoff_has_one_controller_keyboard_input_and_safe_disconnect(dashboard,width,stale):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page(viewport={'width':width,'height':900});errors=[];calls=[];accepted=[0];rejected=[False]
         fixture=browser.new_page(viewport={'width':360,'height':180})

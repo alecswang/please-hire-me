@@ -11,7 +11,7 @@ from tests.test_recruiting_insights import cohort
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_insight_drilldown_and_reviewed_history_import(store,job,package,cohort,source,history_server,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     store.update_settings({'live_enabled':False})
     original=store.application_record(cohort[1][4][0])
     destination=Path('output/insights-history');destination.mkdir(parents=True,exist_ok=True)
@@ -95,7 +95,7 @@ def test_insight_drilldown_and_reviewed_history_import(store,job,package,cohort,
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_project_import_retains_drafts_and_requires_review_after_changing_kind(store,history_server,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     from tests.test_history_import import PROJECT_TEXT,select_pdf
     select_pdf(store,PROJECT_TEXT)
     store.update_settings({'live_enabled':False})

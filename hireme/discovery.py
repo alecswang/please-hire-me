@@ -48,21 +48,11 @@ def board_sources(repo,ats=None,limit=None,store=None):
     return [(a,s) for s in sorted(slugs) for a in (ats or ("ash","gh","lv"))]
 
 
-def _greenhouse_location(job):
-    location=(job.get('location') or {}).get('name','')
-    if not isinstance(location,str) or location.casefold().strip() not in {'in-office','in office','on-site','onsite'}:
-        return location or ''
-    offices=job.get('offices') or []
-    if not isinstance(offices,list):return location
-    locations=[office.get('location') for office in offices if isinstance(office,dict)]
-    if not locations or len(locations)!=len(offices) or any(not isinstance(place,str) or not place.strip() for place in locations):
-        return location
-    return '; '.join(dict.fromkeys(place.strip() for place in locations))
-
-
 def probe(net,ats,slug):
     out=[]
     if ats=="ash":
+        from .ats_adapters import ashby_remote_location
+        from .compensation import ashby_base_pay
         d=net.json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true")
         for j in d.get("jobs",[]):
             if not j.get("isListed",True): continue
@@ -74,10 +64,14 @@ def probe(net,ats,slug):
                 country={'US':'United States','CA':'Canada','GB':'United Kingdom'}.get(country,country)
                 parts.extend(x for x in (location.get('location',''),address.get('addressRegion',''),country) if isinstance(x,str) and x)
                 countries.append(country)
-            out.append(posting(j["jobUrl"],slug,j["title"],'; '.join(dict.fromkeys(parts)),f"ash:{slug}",j.get("descriptionPlain", ""),
+            location=ashby_remote_location(j,'; '.join(dict.fromkeys(parts)))
+            out.append(posting(j["jobUrl"],slug,j["title"],location,f"ash:{slug}",j.get("descriptionPlain", ""),
+                               compensation=ashby_base_pay(j.get('compensation')),
                                **({'employment_countries':list(dict.fromkeys(countries))} if all(countries) else {}),
                                **({'employment_type':j['employmentType']} if isinstance(j.get('employmentType'),str) else {})))
     elif ats=="gh":
+        from .ats_adapters import greenhouse_posting_location,greenhouse_posting_text
+        from .util import application_identity
         d=net.json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
         for j in d.get("jobs",[]):
             url=j["absolute_url"]
@@ -86,14 +80,17 @@ def probe(net,ats,slug):
                 # public link points at a custom careers website.
                 if not str(j.get("id","")).isdigit(): raise ValueError("Invalid Greenhouse requisition ID")
                 url=f"https://job-boards.greenhouse.io/{slug}/jobs/{j['id']}"
-            out.append(posting(url,slug,j["title"],_greenhouse_location(j),f"gh:{slug}",j.get("content", "")))
+            content = greenhouse_posting_text(j.get("content", ""))
+            exact=application_identity(url)==('job-boards.greenhouse.io',slug,str(j.get('id','')))
+            out.append(posting(url,slug,j["title"],greenhouse_posting_location(j,content),f"gh:{slug}",content,
+                               _greenhouse_internal_job_id=j.get('internal_job_id') if exact else None))
     elif ats=="lv":
         from .ats_adapters import lever_posting_text
         d=net.json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
         if not isinstance(d,list): raise ValueError("Invalid Lever response")
         for j in d:
             sr=j.get("salaryRange") or {}
-            comp={"min":sr.get("min"),"max":sr.get("max"),"currency":sr.get("currency"),"period":sr.get("interval")}
+            comp={"min":sr.get("min"),"max":sr.get("max"),"currency":sr.get("currency"),"period":sr.get("interval")} if sr else None
             location=j.get("categories",{}).get("location", "")
             country=j.get('country')
             country={'US':'United States','CA':'Canada','GB':'United Kingdom'}.get(country) if isinstance(country,str) else None
@@ -201,7 +198,7 @@ def source_result(store,sid,jobs=None,error=None):
     if results is not None:results[sid]='error' if error else 'ok'
 
 
-def sweep_boards(store,repo,ats=None,limit=None,deadline_seconds=1800):
+def sweep_boards(store,repo,ats=None,limit=None,deadline_seconds=1800,*,prioritize_fit=False):
     deadline=time.monotonic()+deadline_seconds
     sources=board_sources(repo,ats,limit,store)
     checks={r['id']:dict(r) for r in store.db.execute('SELECT * FROM sources')}
@@ -217,6 +214,20 @@ def sweep_boards(store,repo,ats=None,limit=None,deadline_seconds=1800):
     # group by age, so a large candidate list cannot starve known good sources.
     sources.sort(key=lambda x:(0 if checks.get(':'.join(x),{}).get('status')=='ok' else 1,
                               checks.get(':'.join(x),{}).get('checked','')))
+    if prioritize_fit:
+        from .util import application_identity
+        prefixes={'ashby':'ash','job-boards.greenhouse.io':'gh','jobs.lever.co':'lv'}
+        rows=store.db.execute("SELECT url FROM jobs WHERE score>=? AND lower(title) LIKE '%intern%' "
+                              'ORDER BY score DESC,first_seen DESC LIMIT 200',(store.settings()['min_fit_score'],))
+        preferred=set()
+        for row in rows:
+            identity=application_identity(row['url'])
+            if identity[0] in prefixes:preferred.add((prefixes[identity[0]],identity[1]))
+        # Give recently useful employers one small head start and keep the
+        # existing rotation for the rest of the discovery budget.
+        first=[source for source in sources if source in preferred][:12]
+        first_set=set(first)
+        sources=first+[source for source in sources if source not in first_set]
     net=Network(deadline)
     n=0
     with concurrent.futures.ThreadPoolExecutor(max_workers=store.settings()["discovery_workers"]) as pool:
@@ -233,25 +244,74 @@ def sweep_boards(store,repo,ats=None,limit=None,deadline_seconds=1800):
     return n
 
 
-def sweep_lists(store,net=None):
+def sweep_simplify(store,net,name,*,focused=False):
+    repos={'new-grad':'New-Grad-Positions','internships':'Summer2027-Internships'}
+    store.checkpoint()
+    sid='simplify:'+name
+    settings=store.settings() if focused else None
+    from .application_evidence import ats_for
+    from .policy import listing_scope
+    try:
+        data=net.json(f"https://raw.githubusercontent.com/SimplifyJobs/{repos[name]}/dev/.github/scripts/listings.json")
+        jobs=[]
+        for row in data:
+            if not row.get('active') or not row.get('is_visible',True):continue
+            try:
+                job=posting(row['url'],row['company_name'],row['title'],'; '.join(row.get('locations') or []),sid,
+                            '',terms=row.get('terms') or [],sponsorship_metadata=str(row.get('sponsorship') or ''))
+                if settings:
+                    if ats_for(job['url']) not in settings['allowed_application_ats']:continue
+                    listing_scope(job,settings,metadata=True)
+            except (ValueError,KeyError,TypeError,Blocked):continue
+            jobs.append(job)
+        source_result(store,sid,jobs)
+    except Blocked as error:
+        if error.reason in {'paused','cycle_timeout'}:raise
+        source_result(store,sid,error=error)
+    except Exception as error:source_result(store,sid,error=error)
+
+
+def sweep_tech_internships(store,net):
+    """Use public employer links as leads, and verify all posting details downstream."""
+    from .application_evidence import ats_for
+    from .policy import check_degree,listing_scope
+    from .util import application_identity
+
+    source='tech-internships:summer'
+    settings=store.settings()
+    facts=store.facts()
+    try:
+        data=net.json('https://zshah101.github.io/Automated-List-Of-Summer-2027-and-Fall-2026-Tech-Internships/api/jobs.json')
+        if not isinstance(data,dict) or not isinstance(data.get('jobs'),list):
+            raise ValueError('Internship feed response is not recognized')
+        jobs={}
+        for row in data['jobs']:
+            store.checkpoint()
+            if (not isinstance(row,dict) or row.get('category') not in {'Software','Data & ML/AI','Security'}
+                    or row.get('program')!='Internship'):continue
+            season=row.get('season') if row.get('season_inferred') is False else None
+            try:
+                job=posting(row['url'],row['company'],row['title'],row.get('location') or '',source,
+                            terms=[season] if isinstance(season,str) else [])
+                identity=application_identity(job['url'])
+                if identity[0]=='url' or ats_for(job['url']) not in settings['allowed_application_ats']:continue
+                listing_scope(job,settings,metadata=True)
+                check_degree(job,facts,title_only=True)
+            except (KeyError,ValueError,TypeError,Blocked):continue
+            jobs.setdefault(identity,job)
+        source_result(store,source,list(jobs.values()))
+    except Blocked as error:
+        if error.reason in {'paused','cycle_timeout'}:raise
+        source_result(store,source,error=error)
+    except Exception as error:source_result(store,source,error=error)
+
+
+def sweep_lists(store,net=None,*,include_internships=True):
     import http.cookiejar
     import urllib.request
     net=net or Network(time.monotonic()+600,checkpoint=store.checkpoint)
-    for name,repo in (("new-grad","SimplifyJobs/New-Grad-Positions"),("internships","SimplifyJobs/Summer2027-Internships")):
-        store.checkpoint()
-        jobs=[]; sid="simplify:"+name
-        try:
-            data=net.json(f"https://raw.githubusercontent.com/{repo}/dev/.github/scripts/listings.json")
-            for j in data:
-                if not j.get("active") or not j.get("is_visible",True): continue
-                try: jobs.append(posting(j["url"],j["company_name"],j["title"],"; ".join(j.get("locations") or []),sid,
-                                        "",terms=j.get("terms") or [],sponsorship_metadata=str(j.get("sponsorship") or "")))
-                except (ValueError,KeyError,TypeError): continue
-            source_result(store,sid,jobs)
-        except Blocked as e:
-            if e.reason=="paused":raise
-            source_result(store,sid,error=e)
-        except Exception as e: source_result(store,sid,error=e)
+    if include_internships:sweep_simplify(store,net,'internships')
+    sweep_simplify(store,net,'new-grad')
     boards=(("a16z","portfoliojobs.a16z.com","andreessen-horowitz"),("Sequoia","jobs.sequoiacap.com","sequoia-capital"),
         ("Lightspeed","jobs.lsvp.com","lightspeed"),("Kleiner Perkins","jobs.kleinerperkins.com","kleiner-perkins"),
         ("GV","jobs.gv.com","gv"),("Bessemer","jobs.bvp.com","bessemer-ventures"))

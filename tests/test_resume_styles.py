@@ -9,7 +9,7 @@ from pypdf import PdfReader
 from hireme import tailored_resumes
 from hireme.application_artifacts import download
 from hireme.resume_styles import TEMPLATES, render_resume, style_from_reference, validate_style
-from hireme.util import Blocked
+from hireme.util import Blocked, digest
 from tests.dashboard_evidence import open_view
 from tests.test_history_api import history_server, request
 
@@ -131,6 +131,58 @@ def test_reference_tailoring_packs_confirmed_lines_and_leads_with_research_for_a
     assert 'Built a global Python trace analyzer.' in extracted and 'Implemented image processing in Rust.' in extracted
     record=tailored_resumes.explain(store,artifact['artifact_id'])
     assert any('fit the measured page' in line['reason'] for entry in record['selection'] for line in entry['lines'])
+
+
+def test_research_reference_updates_only_research_packages(store,job,package,experience,tmp_path):
+    from hireme.onboarding import import_resume
+
+    reference=content(lines=3,roles=1)
+    reference['sections'].insert(1,('research',[{'heading':'Reference Sample Group',
+        'lines':['A line in the layout reference, independent of applicant history.']}]))
+    path=tmp_path/'research.pdf'
+    path.write_bytes(render_resume(reference,{'template':'compact','max_pages':2,
+        'section_order':['education','research','experience','projects','skills']})[0])
+    store.update_settings({'resume_style':{'template':'reference','reference_hash':'f'*64,
+        'section_order':['education','experience','research','projects','skills']}})
+    store.put_history_entry('project',{'name':'Confirmed Research Group','resume_section':'research',
+        'description':'Measured the performance of Python trace analysis.'},source='Approved notes',confirmed=True)
+    research={**job,'id':digest('research-resume-target'),'url':job['url']+'-research','title':'ML Research Intern'}
+    store.upsert_job(research)
+
+    docs={}
+    for target in (job,research):
+        doc=tailored_resumes.generate(store,target)
+        docs[target['id']]=doc
+        store.prepare(target,{**package,'job_id':target['id'],'url':target['url'],
+            'documents':[{**doc,'field':package['documents'][0]['field']}],
+            'facts_hash':digest(store.facts())})
+
+    imported=import_resume(store,path,'research_resume')
+    assert imported['candidates']=={}
+    assert [row[0] for row in store.db.execute("SELECT job_id FROM applications WHERE state='prepared'")]==[job['id']]
+    assert tailored_resumes.generate(store,job)==docs[job['id']]
+    with pytest.raises(Blocked,match='tailored_resume_stale'):
+        tailored_resumes.validate(store,research,docs[research['id']])
+    artifact=tailored_resumes.generate(store,research)
+    pdf=PdfReader(io.BytesIO(tailored_resumes.validate(store,research,artifact)))
+    extracted='\n'.join(page.extract_text() for page in pdf.pages)
+    assert 'Measured the performance of Python trace analysis.' in extracted
+    assert 'independent of applicant history' not in extracted
+    assert extracted.index('RESEARCH')<extracted.index('EXPERIENCE')
+    assert tailored_resumes.explain(store,artifact['artifact_id'])['style']['reference_hash']==imported['hash']
+    preview=tailored_resumes.preview(store,job=research)
+    preview_text='\n'.join(page.extract_text() for page in PdfReader(io.BytesIO(preview['data'])).pages)
+    assert preview_text==extracted
+
+
+def test_research_reference_uses_the_role_title():
+    choose=tailored_resumes.uses_research_reference
+    assert choose('Machine Learning Research Intern')
+    assert choose('Research and Engineering Intern, Agentic Systems')
+    assert choose('Software Engineering Intern (Research)')
+    assert choose('Summer Research Program Intern 2027, AI & Machine Learning Researcher (Group 05-52)')
+    assert not choose('Summer Research Program Intern 2027, Software Engineer (AI/ML) - Group 04-47')
+    assert not choose('Software Engineering Intern, Research Triangle Park')
 
 
 def test_changing_the_saved_style_builds_a_new_revision_and_keeps_the_old_pdf(store, job, experience):
@@ -352,7 +404,7 @@ def test_style_api_saves_previews_and_measures_a_reference_without_storing_it(st
 
 @pytest.mark.parametrize('width', [360, 1280])
 def test_style_controls_preview_save_and_survive_refresh(store, history_server, width):
-    from playwright.sync_api import expect, sync_playwright
+    from patchright.sync_api import expect, sync_playwright
     with sync_playwright() as p:
         browser = p.chromium.launch();page = browser.new_page(viewport={'width': width, 'height': 900});errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))

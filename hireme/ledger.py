@@ -135,12 +135,27 @@ def search_jobs(store, search='', status='all', sort='recent', offset=0, limit=5
         clauses.append('j.host '+('IN' if destination=='native' else 'NOT IN')+' (?,?)')
         parameters.extend(spec['host'] for spec in PLATFORMS.values())
     if min_fit:clauses.append('j.score>=?');parameters.append(min_fit)
+    from .ashby_guard import screening_snapshot
+    ashby_snapshot=screening_snapshot(store)
+    alias_candidates=bool(ashby_snapshot.job_ids or ashby_snapshot.postings or ashby_snapshot.confirmed_postings)
+    alias='NULL'
+    if alias_candidates and status in {'blocked','not_match','waiting','confirmed','discovered','prepared'}:
+        store.db.create_function('ashby_screening_reason',3,lambda job_id,host,url:ashby_snapshot.reason(
+            {'id':job_id,'host':host,'url':url}),deterministic=True)
+        alias="""CASE WHEN j.host='jobs.ashbyhq.com' AND j.status IN ('discovered','blocked','prepared')
+            AND NOT EXISTS(SELECT 1 FROM job_decisions WHERE job_id=j.id)
+            THEN ashby_screening_reason(j.id,j.host,j.url) END"""
     code = "TRIM(SUBSTR(j.reason,1,CASE WHEN INSTR(j.reason,':')>0 THEN INSTR(j.reason,':')-1 ELSE LENGTH(j.reason) END))"
     if status in ('blocked', 'not_match', 'waiting'):
         reasons = sorted(QUIET_REASONS if status == 'blocked' else NOT_MATCH_REASONS if status == 'not_match' else WAIT_REASONS)
         placeholders = ','.join('?' for _ in reasons)
-        clauses.append(f"j.status='blocked' AND {code} {'NOT IN' if status == 'blocked' else 'IN'} ({placeholders})")
+        saved=f"({alias}) IS NULL AND j.status='blocked' AND {code} {'NOT IN' if status == 'blocked' else 'IN'} ({placeholders})"
+        clauses.append(f"({alias})='ashby_draft_uncertain' OR ({saved})" if status=='blocked' else saved)
         parameters.extend(reasons)
+    elif status=='confirmed':
+        clauses.append(f"j.status='confirmed' OR ({alias})='already_applied_alias'")
+    elif status in {'discovered','prepared'}:
+        clauses.append(f'j.status=? AND ({alias}) IS NULL');parameters.append(status)
     elif status != 'all':
         clauses.append('j.status=?'); parameters.append(status)
     term = search.strip().casefold()
@@ -163,7 +178,7 @@ def search_jobs(store, search='', status='all', sort='recent', offset=0, limit=5
     from .company_controls import annotate_companies
     jobs = annotate_companies(store, jobs)
     from .job_holds import annotate
-    jobs = annotate(store, jobs)
+    jobs = annotate(store, jobs, ashby_snapshot=ashby_snapshot)
     from .platform_connections import annotate_jobs
     jobs = annotate_jobs(store,jobs)
     applications = []

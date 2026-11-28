@@ -9,13 +9,13 @@ NOT_MATCH_REASONS = frozenset({
     'expired_posting', 'ats_out_of_scope',
 })
 WAIT_REASONS = frozenset({'company_cooldown', 'company_limit', 'company_same_day', 'daily_limit'})
-QUIET_REASONS = NOT_MATCH_REASONS | WAIT_REASONS
+QUIET_REASONS = NOT_MATCH_REASONS | WAIT_REASONS | {'already_applied_alias'}
 
 QUESTION_HOLD_REASONS = frozenset({
     'missing_answers', 'missing_fact', 'required_answer_missing', 'stale_answer', 'answer_too_long',
     'numeric_answer_needed', 'phone_country_review', 'history_confirmation_required', 'history_changed',
     'writing_unsupported', 'mapping_review', 'option_mismatch', 'model_budget_exhausted',
-    'missing_document', 'missing_transcript', 'cover_letter_not_enabled',
+    'missing_document', 'missing_transcript', 'cover_letter_not_enabled', 'application_agreement_review',
 })
 QUESTION_RETRY_REASONS = frozenset({
     'provider_timeout', 'provider_error', 'provider_invalid_output', 'provider_unavailable',
@@ -25,6 +25,9 @@ QUESTION_RETRY_REASONS = frozenset({
 
 # (Reason label, next useful step). Unknown reasons keep their exact evidence in the ledger.
 REASON_GUIDANCE = {
+    'already_applied_alias': ('Already applied through another link', 'View the confirmed application for this requisition in Applications.'),
+    'posting_question_conflict': ('Posting and required question disagree', 'Review the employer’s dates. The worker can recheck when the application form is corrected.'),
+    'application_agreement_review': ('Employer agreement needs your approval', 'Review the exact declaration and policy links under Needs you.'),
     'ats_out_of_scope': ('Automatic applications are off for this ATS', 'No action is needed for this posting. Change the enabled ATS scope only after validating its submission path.'),
     'browser_draft_uncertain': ('An employer save needs review', 'An application step was sent without a verified result. Check the employer’s saved application before continuing; automatic retries are held.'),
     'browser_no_progress': ('The application browser needs help with this screen', 'Review the saved step and unresolved questions. Confirm any missing information, then recheck the job.'),
@@ -48,6 +51,7 @@ REASON_GUIDANCE = {
     'fulltime_out_of_scope': ('Full-time roles are outside your search', 'Change seniority in Preferences if you want to include new-grad roles.'),
     'parttime_out_of_scope': ('Part-time roles are outside your search', 'Add part-time in Preferences if you want to include these roles.'),
     'location_mismatch': ('Outside your chosen locations', 'Review your location preferences if your search has changed.'),
+    'current_location_review': ('This role requires applicants who already live nearby', 'Check the employer’s location requirement and confirm your current location in Your facts.'),
     'experience_mismatch': ('Requires more experience', 'Your desk will keep looking within your confirmed experience and search limits.'),
     'degree_mismatch': ('Requires a different degree', 'The posting’s required degree does not match your confirmed education.'),
     'degree_requirement_review': ('A degree requirement needs review', 'Confirm your degree in Your facts and review the official requirement before applying.'),
@@ -72,12 +76,15 @@ REASON_GUIDANCE = {
     'account_or_verification_blocked': ('Sign-in or verification needs you', 'Check the employer’s candidate portal and any verification message.'),
     'account_automation_disabled': ('An employer account is required', 'Complete the application manually, or review the optional account setting in Preferences.'),
     'account_result_uncertain': ('An employer account needs verification', 'Check the account, then record your evidence under Employer accounts.'),
+    'workday_account_request_not_sent': ('Workday account request did not leave the browser', 'Open the employer’s sign-in page and check whether you can sign in.'),
+    'workday_account_rejected_review': ('Workday rejected a previous account operation', 'Verify the existing account in the employer’s sign-in page.'),
     'account_creation_held': ('Account creation is held', 'Verify the account and sign-in manually before recording confirmation.'),
     'account_credentials_unavailable': ('Saved account credentials are unavailable', 'Sign in manually using the dedicated employer browser.'),
     'human_work_sample': ('This answer needs your own work', 'Open the official posting and complete the requested work yourself.'),
     'missing_fact': ('A personal answer is missing', 'Answer the question above or add the confirmed information in Your facts.'),
     'required_answer_missing': ('A required answer is missing', 'Review the unanswered questions or complete this application manually.'),
     'option_mismatch': ('The employer’s choices need review', 'Choose an exact answer in the question queue if one is available.'),
+    'discovery_source_choice_review': ('The job source needs your answer', 'Choose the employer’s exact option for where you found this posting.'),
     'ambiguous_experience': ('Experience requirements need review', 'Read the official posting before deciding whether to apply manually.'),
     'citizenship_or_clearance_review': ('Citizenship or clearance needs review', 'Read the official requirement and use your own confirmed status.'),
     'graduation_window_review': ('Graduation requirements need review', 'Check the dates in the official posting before applying manually.'),

@@ -47,6 +47,7 @@ def verified_posting(page,job,checkpoint,*,saved_application=None):
         }''',url)
     except Exception:result=None
     identity=None;saved_proof=None
+    questionnaires={}
     if isinstance(result,dict):
         if result.get('status') in {404,410}:
             raise Blocked('expired_posting','Workday no longer publishes this requisition')
@@ -55,16 +56,23 @@ def verified_posting(page,job,checkpoint,*,saved_application=None):
             info=data['jobPostingInfo']
             if isinstance(info,dict) and info.get('posted') is False:
                 raise Blocked('expired_posting','Workday no longer accepts applications for this requisition')
-            is_saved=isinstance(info,dict) and info.get('canApply') is False and isinstance(info.get('jobApplication'),dict) and info['jobApplication'].get('draft') is True
-            if isinstance(info,dict) and info.get('canApply') is False and not is_saved:
+            is_saved=isinstance(info,dict) and isinstance(info.get('jobApplication'),dict) and info['jobApplication'].get('draft') is True
+            requires_saved=isinstance(info,dict) and info.get('canApply') is False
+            if requires_saved and not is_saved:
                 raise Blocked('expired_posting','Workday no longer accepts applications for this requisition')
             identity=public_identity(job,data,allow_saved=is_saved)
             if not identity:raise Blocked('posting_changed_review','The official Workday record does not match the saved requisition')
+            questionnaires={group:info[key] for group,key in (
+                ('primary','questionnaireId'),('secondary','secondaryQuestionnaireId'))
+                if isinstance(info.get(key),str) and re.fullmatch(r'[A-Za-z0-9._~-]{1,300}',info[key])}
             if is_saved:
                 current={**job,'title':identity['title'],'_workday_public_identity':identity}
                 saved_proof=saved_application(current,info) if saved_application else None
-                if not saved_proof:raise Blocked('browser_draft_review','Verify the exact owned saved application and its acknowledged local checkpoint before continuing')
+                if not saved_proof and (requires_saved or saved_application):
+                    raise Blocked('browser_draft_review','Verify the exact owned saved application and its acknowledged local checkpoint before continuing')
     current={**job,'title':identity['title'],'_workday_public_identity':identity} if identity else dict(job)
+    current['_workday_questionnaires']=questionnaires
+    current.pop('_workday_saved_application',None)
     if saved_proof:current['_workday_saved_application']=saved_proof
     current['description']=inspect_posting(page,current,checkpoint,identity=identity)
     return current

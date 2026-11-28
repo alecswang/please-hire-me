@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from contextlib import ExitStack
 import time
 import uuid
@@ -8,11 +9,15 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .browser import Browser
-from .discovery import sweep_boards,sweep_lists,sweep_portals
+from .discovery import sweep_boards,sweep_lists,sweep_portals,sweep_simplify,sweep_tech_internships
 from .policy import eligible
 from .util import Blocked,now
 from .store import worker_lock
 from .job_holds import ready, hold, clear, safe_state as safe_job_state, mail_check_failed, LEGACY_MAIL_FAILURES
+
+# Consecutive uncertain outcomes on one ATS before that ATS sits out the
+# remainder of a cycle under the posting-only uncertainty scope.
+UNCERTAIN_STREAK_LIMIT=3
 
 
 def _recorded_outcome(store, job_id, fallback):
@@ -24,16 +29,33 @@ def _recorded_outcome(store, job_id, fallback):
     return state if state in {'confirmed', 'not_submitted', 'unknown', 'awaiting_verification'} else fallback
 
 
-def _application_ids(store,query,selected,scope):
+def _application_ids(store,query,selected,scope,prefer_internships=False,*,budget=None):
     from .application_evidence import ats_for
-    rows=store.db.execute(query+' ORDER BY score DESC,first_seen DESC',selected)
-    if not scope:return [row['id'] for row in rows],0
+    priority="CASE WHEN source IN ('tech-internships:summer','simplify:internships') THEN 0 ELSE 1 END," if prefer_internships else ''
+    rows=store.db.execute(query+' ORDER BY '+priority+'score DESC,first_seen DESC',selected)
     enabled=set(scope)
-    candidates=[];excluded=0
+    candidates=[];held=[];excluded=0
     for row in rows:
-        if ats_for(row['url']) in enabled:candidates.append(row['id'])
-        else:excluded+=1
-    return candidates,excluded
+        if enabled and ats_for(row['url']) not in enabled:
+            excluded+=1
+        elif budget is not None and row['status']=='blocked':
+            held.append(row['id'])
+        else:
+            candidates.append(row['id'])
+    if budget is None or len(candidates)+len(held)<=budget:
+        return candidates+held,excluded,0,None
+
+    # New opportunities get the majority of each pass. A durable cursor
+    # lets unchanged holds age out of this window without losing their place.
+    new_limit=budget-min(len(held),budget//4)
+    current=candidates[:new_limit]
+    remaining=budget-len(current)
+    latest=store.db.execute("SELECT detail FROM events WHERE kind='screening_backlog_cursor' AND subject='worker' ORDER BY seq DESC LIMIT 1").fetchone()
+    cursor=json.loads(latest[0]).get('job_id','') if latest else ''
+    held.sort()
+    position=bisect_right(held,cursor)
+    backlog=(held[position:position+remaining]+held[:max(0,remaining-len(held)+position)])[:remaining]
+    return current+backlog,excluded,len(candidates)+len(held)-len(current)-len(backlog),backlog[-1] if backlog else None
 
 
 def _candidate_rows(store,ids):
@@ -64,6 +86,9 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
         store.run_generation=store.control_generation() if live else None
         store.preparation_generation=(store.control_generation() if requested_generation is None else requested_generation) if not live else None
         rid=uuid.uuid4().hex; s=store.settings(); count=0; attempts=0; reasons={}; outcomes={}; start=time.monotonic();discovered_count=None;eligible_count=None
+        from collections import Counter
+        screening_skips=Counter();detail_reads=None;screening_deferred=0;phase_seconds={}
+        focused=s['rollout_stage']=='restricted' and 'summer-internship' in s['seniority']
         store.run_deadline=start+s['cycle_timeout_seconds']
         store.active_run_id=rid
         store.prior_mail_checked=set()
@@ -73,15 +98,26 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
         max_attempts=min(max_attempts or s['max_attempts_per_cycle'],s['max_attempts_per_cycle'])
         store.prior_mail_check_limit=max_attempts
         store.db.execute("INSERT INTO runs(id,started,status,detail) VALUES(?,?,'running',?)",(rid,now(),json.dumps({'mode':'live' if live else 'prepare'})))
+        phase_started=start
+
+        def enter_phase(phase):
+            nonlocal phase_started
+            moment=time.monotonic()
+            phase_started=moment
+            store.db.execute("UPDATE runs SET detail=? WHERE id=?",(json.dumps({
+                'mode':'live' if live else 'prepare','phase':phase,'phase_started':now(),
+                'discovered':discovered_count,'eligible':eligible_count,'screening_deferred':screening_deferred,
+                'phase_seconds':phase_seconds}),rid))
+
+        def finish_phase(phase):
+            phase_seconds[phase]=round(time.monotonic()-phase_started,3)
+
         try:
             if paused_at_start or requested_live and not s['live_enabled']:
                 missing=store.missing_setup()
                 if missing or not s['onboarding_complete']:
                     raise Blocked('setup_incomplete',', '.join(missing))
                 raise Blocked('paused')
-            from .job_holds import upgrade_information_holds,upgrade_scope_holds
-            upgrade_scope_holds(store)
-            upgrade_information_holds(store)
             from .workday_commission_state import bind_run
             bind_run(store,rid,job_ids=job_ids,live=live,discover=discover,limit=limit,
                      max_attempts=max_attempts,browser_factory=browser_factory)
@@ -93,21 +129,32 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
             except ValueError:raise Blocked('storage_low','Free disk space before starting another application batch') from None
             jobs_before=store.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]
             if discover:
+                enter_phase('discovery')
                 # Leave time to process saved candidates. Discovery has its own
                 # shared budget instead of three independent long sweeps.
                 from .net import Network
                 discovery_deadline=min(store.run_deadline,time.monotonic()+300)
                 net=Network(discovery_deadline,checkpoint=store.checkpoint)
                 restricted=s['rollout_stage']=='restricted'
+                if focused:
+                    priority=Network(min(discovery_deadline,time.monotonic()+40),checkpoint=store.checkpoint)
+                    sweep_simplify(store,priority,'internships',focused=True)
+                    if time.monotonic()<discovery_deadline:
+                        priority=Network(min(discovery_deadline,time.monotonic()+20),checkpoint=store.checkpoint)
+                        sweep_tech_internships(store,priority)
                 if restricted:
                     # Check boards that can feed this worker before broader sources
                     # consume the shared discovery budget. Leave time for lists.
                     ats=[key for name,key in (('ashby','ash'),('greenhouse','gh'),('lever','lv'))
                          if name in s['allowed_application_ats']]
                     remaining=discovery_deadline-time.monotonic()
-                    if ats and remaining>0:sweep_boards(store,repo,ats=ats,deadline_seconds=min(180,remaining))
+                    if ats and remaining>0:
+                        options={'prioritize_fit':True} if focused else {}
+                        sweep_boards(store,repo,ats=ats,deadline_seconds=min(180,remaining),**options)
                 store.checkpoint()
-                if time.monotonic()<discovery_deadline:sweep_lists(store,net)
+                if time.monotonic()<discovery_deadline:
+                    if focused:sweep_lists(store,net,include_internships=False)
+                    else:sweep_lists(store,net)
                 store.checkpoint()
                 if time.monotonic()<discovery_deadline:sweep_portals(store,net)
                 store.checkpoint()
@@ -122,18 +169,28 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                     except Blocked as error:
                         if error.reason!='cycle_timeout' or time.monotonic()>=cycle_deadline:raise
                     finally:store.run_deadline=cycle_deadline
+                finish_phase('discovery')
             discovered_count=store.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]-jobs_before if discover else 0
-            query="SELECT id,url FROM jobs WHERE status IN ('discovered','blocked','prepared') AND id NOT IN (SELECT job_id FROM job_decisions)"
+            query="SELECT id,url,status FROM jobs WHERE status IN ('discovered','blocked','prepared') AND id NOT IN (SELECT job_id FROM job_decisions)"
             selected=tuple(job_ids or ())
             if selected:query+=' AND id IN ('+','.join('?' for _ in selected)+')'
-            ids,excluded=_application_ids(store,query,selected,s['allowed_application_ats'])
+            enter_phase('screening')
+            budget=None if selected else max(192,min(640,24*max_attempts))
+            ids,excluded,screening_deferred,backlog_cursor=_application_ids(store,query,selected,s['allowed_application_ats'],focused,budget=budget)
+            from .job_holds import upgrade_information_holds,upgrade_scope_holds
+            upgrade_scope_holds(store,ids)
+            upgrade_information_holds(store,ids)
             if excluded:reasons['ats_out_of_scope']=excluded
             from .application_quality import rescreen_scope
             for reason,excluded in rescreen_scope(store,_candidate_rows(store,ids),s).items():reasons[reason]=reasons.get(reason,0)+excluded
             from .posting_inspection import refresh_candidates,needs_details
             # No browser/model work occurs inside the screening transactions.
-            refresh_candidates(store,_candidate_rows(store,ids),s,0 if limit==0 else max_attempts)
-            ids,_=_application_ids(store,query,selected,s['allowed_application_ats'])
+            detail_budget=2*max_attempts if focused and discover else max_attempts
+            finish_phase('screening')
+            enter_phase('posting_details')
+            detail_reads=refresh_candidates(store,_candidate_rows(store,ids),s,0 if limit==0 else detail_budget)
+            finish_phase('posting_details')
+            enter_phase('ranking')
             ranked=[]
             from .application_quality import relevance
             confirmed_history=store.history_entries()
@@ -152,20 +209,47 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                         except StopIteration:
                             screening_done=True;break
                         job=json.loads(row['payload'])
-                        if needs_details(job):continue
-                        if ready(store,job,ashby_snapshot=ashby_snapshot):
+                        alias_reason=ashby_snapshot.reason(job)
+                        if alias_reason:
+                            screening_skips[alias_reason]+=1
+                        elif needs_details(job):
+                            existing=store.db.execute('SELECT reason FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
+                            screening_skips[existing['reason'] if existing else 'posting_details_required']+=1
+                        elif ready(store,job,ashby_snapshot=ashby_snapshot,selected_live=live and bool(selected)):
                             try:
                                 store._check_budget(job,s)
                                 score,evidence=eligible(job,s,store.facts())
                                 score,quality=relevance(job,score,evidence,confirmed_history)
-                                store.db.execute("UPDATE jobs SET score=?,reason='',status=CASE WHEN status='blocked' THEN 'discovered' ELSE status END WHERE id=?",(score,job['id']))
+                                store.db.execute("UPDATE jobs SET score=?,reason='',status=CASE WHEN status='blocked' THEN 'discovered' ELSE status END WHERE id=? AND (score IS NOT ? OR reason!='' OR status='blocked')",(score,job['id'],score))
                                 ranked.append((score,job))
                                 job['_quality']=quality
                             except Blocked as e:
                                 store.block(job['id'],e.reason,e.detail);hold(store,job,e.reason,e.detail,'screening');reasons[e.reason]=reasons.get(e.reason,0)+1
                                 store.event('job_screening_blocked',job['id'],{'run_id':rid,'outcome':'blocked','reason':e.reason,'detail':e.detail})
+                        else:
+                            existing=store.db.execute('SELECT reason FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
+                            screening_skips[existing['reason'] if existing else 'retained_application_or_draft']+=1
                         if time.monotonic()-batch_started>=.25:break
+            from .util import application_history_keys
+            unique=[];seen=set()
+            for score,job in sorted(ranked,key=lambda entry:-entry[0]):
+                identities=application_history_keys(job['url'],job.get('_greenhouse_internal_job_id'))
+                if seen.intersection(identities):screening_skips['duplicate_listing']+=1
+                else:unique.append((score,job))
+                seen.update(identities)
+            ranked=unique
+            ats_holds=set()
+            uncertain_streak={}
+            if live and s['stop_on_uncertain_outcome'] and s['uncertain_stop_scope']=='ats':
+                from .application_evidence import ats_for,quarantined_ats
+                ats_holds=quarantined_ats(store)
+                ready_ranked=[(score,job) for score,job in ranked if ats_for(job['url']) not in ats_holds]
+                if len(ranked)!=len(ready_ranked):screening_skips['ats_verification_pending']+=len(ranked)-len(ready_ranked)
+                ranked=ready_ranked
             eligible_count=len(ranked)
+            if backlog_cursor:
+                store.event('screening_backlog_cursor','worker',{'job_id':backlog_cursor})
+            finish_phase('ranking')
             today=datetime.now(ZoneInfo(s['timezone'])).date()
             sent_today=sum(1 for r in store.db.execute("SELECT attempted FROM application_records WHERE state='confirmed'")
                           if r[0] and datetime.fromisoformat(r[0]).astimezone(ZoneInfo(s['timezone'])).date()==today)
@@ -174,6 +258,7 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
             target=min(s['max_per_cycle'],s['target_per_cycle'],s['max_per_day']-sent_today)
             if limit is not None:target=min(target,limit)
             if ranked and target>0:
+                enter_phase('applications')
                 if live:
                     from .prior_applications import advance_waiting_scan
                     advance_waiting_scan(store,(job for _,job in ranked))
@@ -184,6 +269,15 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                     else:factory=browser_factory
                     with ExitStack() as browser_stack:
                         browser=None
+                        prepared_postings=set()
+                        if not live and not selected:
+                            # Reuse the requisition identity across feed aliases.
+                            # Broad preparation spends its budget on new packets first.
+                            prepared_postings={key for row in store.db.execute("""SELECT j.url,
+                                CASE WHEN json_type(j.payload,'$._greenhouse_internal_job_id')='integer'
+                                    THEN json_extract(j.payload,'$._greenhouse_internal_job_id') END AS internal_job_id
+                                FROM applications a CROSS JOIN jobs j ON j.id=a.job_id WHERE a.state='prepared'""")
+                                for key in application_history_keys(row['url'],row['internal_job_id'])}
                         # Failed checks rotate behind fresh candidates. Incomplete
                         # scans retain priority so they make progress next cycle.
                         failures=tuple(sorted(LEGACY_MAIL_FAILURES))
@@ -197,9 +291,16 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                                 try:require_recent_check(store,job)
                                 except Exception:pass
                                 else:waiting.pop(job['id'])
-                        for _,job in sorted(ranked,key=lambda x:(x[1]['id'] in waiting,waiting.get(x[1]['id'],''),-x[0])):
+                        for _,job in sorted(ranked,key=lambda x:(x[1]['id'] in waiting,waiting.get(x[1]['id'],''),
+                                not prepared_postings.isdisjoint(application_history_keys(
+                                    x[1]['url'],x[1].get('_greenhouse_internal_job_id'))),-x[0])):
                             if count>=target or (max_attempts is not None and attempts>=max_attempts):break
                             store.checkpoint()
+                            if ats_holds:
+                                from .application_evidence import ats_for
+                                if ats_for(job['url']) in ats_holds:
+                                    screening_skips['ats_verification_pending']+=1
+                                    continue
                             attempt_started=False
                             stage='screening'
                             try:
@@ -268,19 +369,62 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                                 reasons['browser_error']=reasons.get('browser_error',0)+1
                                 if safe_job_state(store,job['id']):
                                     store.block(job['id'],'browser_error',type(e).__name__);hold(store,job,'browser_error',type(e).__name__)
-                            if live and store.settings()['stop_on_uncertain_outcome'] and _recorded_outcome(store,job['id'],None) in {'unknown','awaiting_verification'}:
+                            state=_recorded_outcome(store,job['id'],None) if live else None
+                            if state=='unknown':
+                                from .application_evidence import reconcile_unknowns
+                                pending=store.db.execute("SELECT id FROM applications WHERE job_id=? AND state='unknown'",(job['id'],)).fetchone()
+                                if pending:
+                                    try:reconcile_unknowns(store,attempt_id=pending['id'])
+                                    except Exception as error:
+                                        store.event('application_reconciliation_failed',pending['id'],{'type':type(error).__name__})
+                                    state=_recorded_outcome(store,job['id'],None)
+                                    if state in {'confirmed','not_submitted'}:
+                                        if outcomes.get('unknown'):
+                                            outcomes['unknown']-=1
+                                            if not outcomes['unknown']:del outcomes['unknown']
+                                        outcomes[state]=outcomes.get(state,0)+1
+                                        if state=='confirmed':count+=1
+                            if state=='confirmed':
+                                from .application_evidence import ats_for
+                                uncertain_streak.pop(ats_for(job['url']),None)
+                            current_policy=store.settings() if state in {'unknown','awaiting_verification'} else None
+                            if current_policy and current_policy['stop_on_uncertain_outcome']:
+                                scope=current_policy['uncertain_stop_scope']
+                                from .application_evidence import ats_for
+                                platform=ats_for(job['url'])
+                                attempt=store.db.execute('SELECT id FROM applications WHERE job_id=? AND state=?',(job['id'],state)).fetchone()
+                                if scope in {'ats','posting'} and attempt and platform in {'ashby','greenhouse','lever','workday'}:
+                                    if scope=='ats':
+                                        store.event('ats_application_quarantined',attempt['id'],{'ats':platform})
+                                        ats_holds.add(platform)
+                                        continue
+                                    # The retained attempt already holds this posting
+                                    # permanently (never retried). Other postings
+                                    # continue; a run of uncertain outcomes on one
+                                    # ATS pauses that ATS for the rest of this cycle
+                                    # only, so a systemic break cannot spend the
+                                    # backlog.
+                                    uncertain_streak[platform]=uncertain_streak.get(platform,0)+1
+                                    store.event('uncertain_posting_held',attempt['id'],
+                                                {'ats':platform,'state':state,'consecutive':uncertain_streak[platform]})
+                                    if uncertain_streak[platform]>=UNCERTAIN_STREAK_LIMIT:
+                                        store.event('ats_cycle_paused',platform,{'reason':'consecutive_uncertain_outcomes',
+                                                                                 'count':uncertain_streak[platform],'run_id':rid})
+                                        ats_holds.add(platform)
+                                    continue
                                 store.update_settings({'live_enabled':False})
                                 store.event('restricted_worker_stopped',job['id'],{'reason':'uncertain_outcome'})
                                 raise Blocked('uncertain_outcome_stop','Automatic applications paused after an unverified outcome')
+                finish_phase('applications')
             store.checkpoint()
-            detail=json.dumps({'target':target,'attempts':attempts,'outcomes':outcomes,'confirmed':count if live else 0,'prepared':count if not live else 0,'shortfall':max(0,target-count),'reasons':reasons,'mode':'live' if live else 'prepare','discovered':discovered_count,'eligible':eligible_count})
+            detail=json.dumps({'target':target,'attempts':attempts,'outcomes':outcomes,'confirmed':count if live else 0,'prepared':count if not live else 0,'shortfall':max(0,target-count),'reasons':reasons,'mode':'live' if live else 'prepare','discovered':discovered_count,'eligible':eligible_count,'detail_reads':detail_reads,'screening_skips':dict(screening_skips),'screening_deferred':screening_deferred,'phase_seconds':phase_seconds})
             store.db.execute("UPDATE runs SET finished=?,status='finished',submitted=?,detail=? WHERE id=?",(now(),count if live else 0,detail,rid))
             return json.loads(detail)
         except Exception as e:
             store.recover()
             status='paused' if isinstance(e,Blocked) and e.reason=='paused' else 'blocked'
             reason=str(e) if isinstance(e,Blocked) else type(e).__name__
-            store.db.execute("UPDATE runs SET finished=?,status=?,submitted=?,detail=? WHERE id=?",(now(),status,count if live else 0,json.dumps({'confirmed':count if live else 0,'prepared':count if not live else 0,'attempts':attempts,'outcomes':outcomes,'reason':reason,'reasons':reasons,'mode':'live' if live else 'prepare','discovered':discovered_count,'eligible':eligible_count}),rid))
+            store.db.execute("UPDATE runs SET finished=?,status=?,submitted=?,detail=? WHERE id=?",(now(),status,count if live else 0,json.dumps({'confirmed':count if live else 0,'prepared':count if not live else 0,'attempts':attempts,'outcomes':outcomes,'reason':reason,'reasons':reasons,'mode':'live' if live else 'prepare','discovered':discovered_count,'eligible':eligible_count,'detail_reads':detail_reads,'screening_skips':dict(screening_skips),'screening_deferred':screening_deferred,'phase_seconds':phase_seconds}),rid))
             raise
         finally:
             store.run_generation=None

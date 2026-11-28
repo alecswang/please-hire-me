@@ -130,7 +130,8 @@ def test_twenty_daily_rollout_retains_submission_and_attempt_ceilings(store,job,
 
 
 def test_uncertain_outcome_pauses_before_next_role(store,job,package):
-    store.update_settings({'stop_on_uncertain_outcome':True,'uncertain_application_scope':'posting'})
+    store.update_settings({'stop_on_uncertain_outcome':True,'uncertain_application_scope':'posting',
+                           'uncertain_stop_scope':'worker'})
     other={**job,'id':digest('other'),'url':job['url']+'-other'};store.upsert_job(other)
     visited=[]
     class Browser:

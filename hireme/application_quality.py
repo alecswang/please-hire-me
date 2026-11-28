@@ -18,9 +18,9 @@ def relevance(job, score, matched_skills, history):
     posting=job.get('title','')+'\n'+job.get('description','')
     matches=[]
     for entry in history:
-        if entry['kind']!='employment':continue
+        if entry['kind'] not in {'employment','project'}:continue
         values=entry['values']
-        source=values.get('title','')+'\n'+values.get('description','')
+        source='\n'.join(str(values.get(key,'')) for key in ('title','name','description','technologies'))
         domains=[name for name,pattern in DOMAINS.items()
                  if re.search(pattern,posting,re.I) and re.search(pattern,source,re.I)]
         if domains:matches.append({'history_id':entry['id'],'revision':entry['revision'],'domains':domains})
@@ -33,7 +33,8 @@ def rescreen_scope(store,rows,settings):
     import json
     from itertools import islice
     from .job_holds import hold,dependency,pending_write_jobs,UNCERTAIN_WRITE_REASONS
-    from .policy import listing_scope,eligible
+    from .ashby_guard import screening_snapshot
+    from .policy import check_degree,listing_scope,eligible
     from .posting_inspection import needs_details
     from .retry_authorization import safe_state
     from .util import Blocked
@@ -42,15 +43,19 @@ def rescreen_scope(store,rows,settings):
     candidates=iter(rows)
     while batch:=list(islice(candidates,100)):
         with store.transaction():
+            ashby_snapshot=screening_snapshot(store)
             for row in batch:
                 store.checkpoint();job=json.loads(row['payload'])
-                if not safe_state(store,job['id']) or store.db.execute('SELECT 1 FROM job_decisions WHERE job_id=?',(job['id'],)).fetchone():continue
+                if (ashby_snapshot.blocks(job) or not safe_state(store,job['id'])
+                        or store.db.execute('SELECT 1 FROM job_decisions WHERE job_id=?',(job['id'],)).fetchone()):continue
                 previous=store.db.execute('SELECT category,reason,dependency FROM job_holds WHERE job_id=?',(job['id'],)).fetchone()
                 if job['id'] in pending or previous and previous['reason'] in UNCERTAIN_WRITE_REASONS:continue
                 if previous and previous['category']=='eligibility' and previous['dependency']==dependency(store,job,previous['category'],previous['reason']):continue
                 try:
                     listing_scope(job,settings,metadata=True)
-                    if not needs_details(job):eligible(job,settings,store.facts())
+                    facts=store.facts()
+                    if needs_details(job):check_degree(job,facts,title_only=True)
+                    else:eligible(job,settings,facts)
                 except Blocked as error:
                     if previous and previous['reason']==error.reason and previous['dependency']==dependency(store,job,previous['category'],error.reason):continue
                     store.block(job['id'],error.reason,error.detail);hold(store,job,error.reason,error.detail,'screening')

@@ -48,6 +48,7 @@ def cycle_funnel(store):
     counts={k:sum(v==k for v in outcomes.values()) for k in ('prepared','confirmed')}
     return {'run_id':run['id'],'status':run['status'],'mode':detail.get('mode','live'),
         'discovered':detail.get('discovered'), 'eligible':detail.get('eligible'),
+        'detail_reads':detail.get('detail_reads'),'screening_skips':detail.get('screening_skips',{}),
         'attempted':len(attempted),'prepared':counts['prepared'],'confirmed':counts['confirmed'],
         'blocked':len(blocked),'uncertain':uncertain,'screened_out':len(screened),
         'not_submitted':sum(value=='not_submitted' for value in outcomes.values()),

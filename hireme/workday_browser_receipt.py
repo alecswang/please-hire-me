@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import urlsplit
 
 from .util import Blocked,digest
@@ -21,7 +22,7 @@ def received_record(job,remote,data):
     clean=lambda value:' '.join(value.casefold().split()) if isinstance(value,str) else None
     return (record.get('applicationId')==remote and record.get('jobPostingAnchorId')==slug
         and record.get('draft') is False and record.get('active') is True
-        and record.get('applicationType')=='EXTERNAL' and record.get('status')=='Application Received'
+        and record.get('applicationType')=='EXTERNAL' and record.get('status') in ('Application Received','In Process')
         and bool(clean(job.get('title'))) and clean(record.get('postingTitle'))==clean(job.get('title'))
         and isinstance(record.get('dateApplied'),str) and bool(record['dateApplied'].strip())
         and ('_' not in slug or record.get('jobRequisitionId')==req))
@@ -45,8 +46,12 @@ def verify_submission(agent,operation):
         if (match and request.method=='POST' and not parsed.query and not parsed.fragment
                 and parsed.scheme=='https' and parsed.netloc==site.host
                 and operation.responses.get(key,{}).get('ok') is True):matches.append(match[1])
-    if len(matches)!=1 or getattr(operation,'readback_attempted',False):return False
-    operation.readback_attempted=True
+    if len(matches)!=1 or getattr(operation,'verified_readback',None):return False
+    now=time.monotonic()
+    attempts=getattr(operation,'readback_attempts',0)
+    if attempts>=4 or now<getattr(operation,'next_readback_at',0):return False
+    operation.readback_attempts=attempts+1
+    operation.next_readback_at=now+2**(attempts+1)
     from .browser_identity import verify_workday_account
     if not verify_workday_account(agent):return False
     remote=matches[0]
@@ -65,7 +70,7 @@ def verify_submission(agent,operation):
     if not isinstance(result,dict) or result.get('status')!=200 or not received_record(agent.job,remote,result.get('body')):return False
     agent.store.event('browser_submission_readback_verified',agent.job['id'],{
         'owner_verified':True,'source':'exact_workday_application_config','evidence_hash':digest(result),
-        'status':'Application Received','remote_application_hash':digest(remote)})
+        'status':result['body']['application']['status'],'remote_application_hash':digest(remote)})
     operation.verified_readback={'evidence_hash':digest(result),'remote_application_hash':digest(remote)}
     return True
 

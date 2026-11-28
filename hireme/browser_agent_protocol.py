@@ -199,6 +199,12 @@ def validate_browser_package(store,job,package):
     if remote is not None and (not isinstance(remote,str) or not re.fullmatch('[a-f0-9]{64}',remote)):
         raise Blocked('browser_package_invalid')
     if not isinstance(completed,list) or len(completed)>30:raise Blocked('browser_package_invalid')
+    review=metadata.get('workday_review_steps',[])
+    if (not isinstance(review,list) or len(review)>30
+            or any(not isinstance(item,str) or not re.fullmatch('(?:v2:)?[a-f0-9]{64}',item) for item in review)):
+        raise Blocked('browser_package_invalid')
+    if review and metadata['complete']:
+        raise Blocked('browser_draft_review','Previously saved pages still need to be verified in the employer form')
     recorded=[]
     for index,step in enumerate(completed):
         if (not isinstance(step,dict) or not isinstance(step.get('answers'),list)

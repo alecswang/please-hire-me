@@ -359,7 +359,7 @@ def test_legacy_exact_message_id_still_requires_owner_bound_sent_metadata(store)
 
 @pytest.mark.parametrize('width',[320,1280])
 def test_delivery_reference_remains_visible_without_horizontal_overflow(width):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     html=render_html([{'summary':{},'run':{'id':'verification'},'groups':[]}],'Verification')
     identifier='<'+'a'*32+'@please-hire-me.local>'
     body,html=with_delivery_reference('Report body',html,identifier)
@@ -557,7 +557,7 @@ def test_rendering_is_bounded_for_long_and_missing_values():
 
 @pytest.mark.parametrize('width',[320,390,1280])
 def test_email_long_unbroken_fields_wrap_without_horizontal_overflow(width):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     model={'summary':{},'run':{'id':'r'},'groups':[{'heading':'Needs you','items':[
         {'company':'A'*200,'title':'B'*300,'questions':['C'*500],'action':'D'*600,
          'receipt':{'id':'e'*64,'confirmed_at':'2026-11-11T09:00:00Z','resumes':['f'*64]}}]}]}

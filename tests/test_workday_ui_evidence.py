@@ -1,12 +1,12 @@
 import pytest
 
-from hireme.application_evidence import snapshot
+from hireme.application_evidence import reconcile_unknowns,snapshot
 from hireme.draft_journal import DraftJournal
 from hireme.rollout import commission
 from hireme.util import application_identity,digest,now
 
 
-@pytest.mark.parametrize('mutation',['none','wrong_job','wrong_operation','unknown_save','no_ack','wrong_request','wrong_owner','wrong_posting','duplicate_proof','no_intent'])
+@pytest.mark.parametrize('mutation',['none','lost_finish','wrong_job','wrong_operation','unknown_save','no_ack','wrong_request','wrong_owner','wrong_posting','duplicate_proof','no_intent'])
 def test_workday_rollout_requires_bound_owner_receipt_and_acknowledged_final_save(store,job,package,mutation):
     wd={**job,'id':digest('workday-evidence'),'host':'synthetic.wd12.myworkdayjobs.com',
         'url':'https://synthetic.wd12.myworkdayjobs.com/External/job/California/Intern_JR123'}
@@ -30,13 +30,18 @@ def test_workday_rollout_requires_bound_owner_receipt_and_acknowledged_final_sav
     if mutation=='wrong_posting':proof['posting_identity']=['url','https://other.invalid/']
     store.event('workday_ui_submission_verified',aid,proof)
     if mutation=='duplicate_proof':store.event('workday_ui_submission_verified',aid,proof)
-    if mutation!='no_intent':store.finish(aid,'confirmed','Synthetic employer receipt')
+    if mutation=='lost_finish':
+        store.finish(aid,'unknown')
+        result=reconcile_unknowns(store,attempt_id=aid)
+        assert result['counts']['confirmed']==1
+        assert result['attempts'][0]['retry_allowed'] is False
+    elif mutation!='no_intent':store.finish(aid,'confirmed','Synthetic employer receipt')
     else:store.db.execute("UPDATE applications SET state='confirmed',updated=? WHERE id=?",(now(),aid))
     bundle=snapshot(store,aid)
     store.update_settings({'allowed_application_ats':['workday'],'stop_on_uncertain_outcome':True,
                            'target_per_cycle':3,'target_per_day':10,
                            'max_per_cycle':3,'max_per_day':10,'max_attempts_per_cycle':8})
-    if mutation=='none':
+    if mutation in {'none','lost_finish'}:
         assert bundle['verification_method']=='verified_ui_application_readback'
         assert commission(store,'restricted')['proofs']=={'workday':aid}
     else:

@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from playwright.sync_api import Error
+from patchright.sync_api import Error
 
 from hireme.browser_agent import AdaptiveBrowser
 from hireme.browser_agent_protocol import origin

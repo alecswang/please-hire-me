@@ -82,7 +82,7 @@ def start(store,job_id):
         store.event('browser_login_started',job['host'],{'job_id':job_id})
     root=store.root
     def run():
-        from playwright.sync_api import sync_playwright
+        from patchright.sync_api import sync_playwright
         worker=Store(root)
         try:
             with worker_lock(root),worker_lock(root,'browser'),sync_playwright() as playwright:

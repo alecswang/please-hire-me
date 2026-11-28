@@ -178,7 +178,7 @@ def session_issue(store, connection_id, state, detail):
 def connect(store, connection_id):
     """Interactive sign-in on the machine running the worker; no credential copying."""
     from .store import worker_lock
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     spec = platform(connection_id)
     with worker_lock(store.root), worker_lock(store.root, 'browser'), sync_playwright() as playwright:
         options = {'headless': False, 'accept_downloads': False}
@@ -257,7 +257,7 @@ def disconnect(store, connection_id):
 def check(store, connection_id):
     from .store import worker_lock
     from .platform_browser import PlatformBrowser
-    from playwright.sync_api import Error as PlaywrightError
+    from patchright.sync_api import Error as PlaywrightError
     platform(connection_id)
     with worker_lock(store.root), worker_lock(store.root, 'browser'):
         try:

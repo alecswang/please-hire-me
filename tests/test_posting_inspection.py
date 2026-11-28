@@ -1,5 +1,6 @@
 """Metadata-only listings need employer evidence, not optimistic fit points."""
 from pathlib import Path
+import json
 
 import pytest
 
@@ -44,6 +45,45 @@ def test_aggregator_terms_only_authorize_reading_details_not_submitting(store,jo
     with pytest.raises(Blocked,match='internship_out_of_scope'):eligible(item,store.settings(),store.facts())
 
 
+def test_sparse_ashby_internship_can_verify_omitted_season(store, job, monkeypatch):
+    from hireme.discovery import posting
+    from hireme.job_holds import hold
+
+    store.update_settings({'seniority':['summer-internship']})
+    url='https://jobs.ashbyhq.com/fixture/12345678-1234-1234-1234-123456789abc'
+    item=posting(url,'Fixture','Software Engineering Intern, Data Products',job['location'],'consider:fixture')
+    store.upsert_job(item)
+    hold(store,item,'internship_out_of_scope',stage='discovery')
+    store.db.execute("UPDATE job_holds SET dependency='prior-policy' WHERE job_id=?",(item['id'],))
+    assert listing_scope(item,store.settings(),metadata=True)==('internship',False)
+    for invalid in ({**item,'title':'Software Engineering Intern (Winter 2027)'},
+                    {**item,'title':'Software Engineering Intern (2026)'},
+                    {**item,'terms':['Fall 2027']}, {**item,'url':'https://jobs.ashbyhq.com/fixture'}):
+        with pytest.raises(Blocked,match='internship_out_of_scope'):
+            listing_scope(invalid,store.settings(),metadata=True)
+    with pytest.raises(Blocked,match='internship_out_of_scope'):
+        eligible(item,store.settings(),store.facts())
+
+    reads=[]
+    def read(_, candidate):
+        reads.append(candidate['id'])
+        return {**candidate,'description':'This is a Summer 2027 internship. Build Python software and APIs.',
+                '_employer_posting_read':'2026-11-26'}
+
+    class Application:
+        def __init__(self,*args): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def apply(self,selected,live=True):
+            assert selected['id']==item['id'] and not live
+            assert eligible(selected,store.settings(),store.facts())[0]>0
+            return 'prepared'
+
+    monkeypatch.setattr('hireme.posting_inspection.inspect',read)
+    result=cycle(store,Path.cwd(),discover=False,live=False,browser_factory=Application,job_ids=[item['id']],max_attempts=1)
+    assert reads==[item['id']] and result['detail_reads']==result['prepared']==1
+
+
 def test_verified_api_details_need_no_browser_or_model(store,job,monkeypatch):
     class Adapter:
         def navigation(self,*args,**kwargs):return job['url'],job['description']
@@ -85,13 +125,19 @@ def test_anonymous_public_browser_never_uses_applicant_profile_or_sends_mutation
     assert not store.db.execute('SELECT 1 FROM model_requests').fetchone()
 
 
-def test_sparse_aggregator_refresh_cannot_erase_employer_details(store,job):
-    verified={**job,'source':'simplify:internships','_employer_posting_read':'2026-01-01'}
+@pytest.mark.parametrize('source', ['simplify:internships', 'consider:a16z'])
+def test_sparse_aggregator_refresh_cannot_erase_employer_details(store,job,source):
+    verified={**job,'source':source,'_employer_posting_read':'2026-01-01'}
     store.upsert_job(verified)
-    store.upsert_job({**job,'source':'simplify:internships','description':'Sponsorship: Unknown'})
+    store.upsert_job({**job,'source':source,'description':'Sponsorship: Unknown'})
     import json
     current=json.loads(store.db.execute('SELECT payload FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
-    assert current['description']==job['description'] and not needs_details(current)
+    assert current['description']==job['description'] and current['_employer_posting_read']=='2026-01-01'
+    assert not needs_details(current)
+
+    store.upsert_job({**verified,'description':job['title'],'_employer_posting_read':'2026-01-02'})
+    current=json.loads(store.db.execute('SELECT payload FROM jobs WHERE id=?',(job['id'],)).fetchone()[0])
+    assert current['_employer_posting_read']=='2026-01-02' and needs_details(current)
 
 
 def test_bounded_detail_reads_finish_before_application_screening_and_do_not_count_as_attempts(store,job,monkeypatch):
@@ -109,6 +155,61 @@ def test_bounded_detail_reads_finish_before_application_screening_and_do_not_cou
     result=cycle(store,Path.cwd(),discover=False,live=False,browser_factory=Application,max_attempts=1)
     assert len(reads)==1 and result['attempts']==1 and result['prepared']==1
     assert store.db.execute('SELECT count(*) FROM jobs WHERE reason LIKE ?',('low_fit%',)).fetchone()[0]==0
+
+
+def test_flexible_greenhouse_internship_can_reach_preparation_using_public_form_pay(store, monkeypatch):
+    from hireme.compensation import verified_pay_minimum
+    from hireme.discovery import posting
+    from hireme.ats_adapters import GreenhouseAdapter
+    from hireme.job_holds import hold
+
+    store.update_settings({'seniority': ['part-time'], 'min_hourly_usd': 25, 'locations': ['Remote (US)']})
+    url = 'https://job-boards.greenhouse.io/fixture/jobs/1234'
+    title = 'Software Engineering Intern'
+    description = ('Build Python and TypeScript software.\n\n'
+                   'Availability of at least 20 hours per week for at least 6 months\n\n'
+                   'Paid internship with flexible scheduling.')
+    item = posting(url, 'Fixture', title, 'Remote - United States', 'gh:fixture', description)
+    store.upsert_job(item)
+    hold(store, item, 'internship_out_of_scope', stage='screening')
+    store.db.execute("UPDATE job_holds SET dependency='prior-policy' WHERE job_id=?", (item['id'],))
+
+    rate_label = 'This is a paid internship with an hourly rate of $30. Would you be comfortable moving forward at this rate?'
+    question = {'label': rate_label, 'required': True, 'fields': [{'type': 'multi_value_single_select',
+                'values': [{'label': 'Yes'}, {'label': 'No'}]}]}
+    response = {'id': 1234, 'title': title, 'absolute_url': url, 'location': {'name': item['location']},
+                'content': ''.join(f'<p>{line}</p>' for line in description.split('\n\n')), 'questions': [question]}
+    reads = []
+
+    def fetch(_, endpoint):
+        reads.append(endpoint)
+        assert endpoint == 'https://boards-api.greenhouse.io/v1/boards/fixture/jobs/1234?questions=true'
+        return response
+
+    class Application:
+        def __init__(self, *args): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def apply(self, selected, live=True):
+            assert selected['id'] == item['id'] and live is False
+            assert verified_pay_minimum(selected, 'hour') == 30
+            return 'prepared'
+
+    monkeypatch.setattr('hireme.net.Network.json', fetch)
+    result = cycle(store, Path.cwd(), discover=False, live=False, job_ids=[item['id']], browser_factory=Application)
+    assert result['detail_reads'] == result['attempts'] == result['prepared'] == len(reads) == 1
+    fresh = json.loads(store.db.execute('SELECT payload FROM jobs WHERE id=?', (item['id'],)).fetchone()[0])
+    store.upsert_job(item)
+    rediscovered = json.loads(store.db.execute('SELECT payload FROM jobs WHERE id=?', (item['id'],)).fetchone()[0])
+    assert verified_pay_minimum(rediscovered, 'hour') == 30
+
+    question['label'] = rate_label.replace('$30', '$20')
+    assert verified_pay_minimum(GreenhouseAdapter().check_public_questions(fresh), 'hour') == 20
+    question['required'] = False
+    assert verified_pay_minimum(GreenhouseAdapter().check_public_questions(fresh), 'hour') is None
+    question['required'] = True
+    response['absolute_url'] = url.replace('1234', '4321')
+    assert verified_pay_minimum(GreenhouseAdapter().check_public_questions(fresh), 'hour') is None
 
 
 def test_failed_details_read_is_not_an_application_or_model_attempt(store,job,monkeypatch):

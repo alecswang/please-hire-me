@@ -188,7 +188,7 @@ CREATE INDEX IF NOT EXISTS runs_status_started ON runs(status,started);
 # Settings added after 0.5.0rc16. That release rejects unknown keys in the
 # shared settings record, so these live in their own row: a ledger written by
 # this code stays readable by the previous release after a code rollback.
-EXTENSION_KEYS = ('allowed_application_ats', 'uncertain_application_scope', 'rollout_stage', 'stop_on_uncertain_outcome', 'resume_style')
+EXTENSION_KEYS = ('allowed_application_ats', 'uncertain_application_scope', 'rollout_stage', 'stop_on_uncertain_outcome', 'resume_style', 'uncertain_stop_scope')
 
 
 def config_json(settings):
@@ -198,8 +198,12 @@ def config_json(settings):
 
 def write_settings(db, settings):
     db.execute('UPDATE config SET value=? WHERE id=1', (config_json(settings),))
+    extensions={key:settings[key] for key in EXTENSION_KEYS if key in settings}
+    # The default (posting) is omitted: a rolled-back release that predates it
+    # then reads its own stricter default instead of rejecting an unknown value.
+    if extensions.get('uncertain_stop_scope')=='posting':extensions.pop('uncertain_stop_scope')
     db.execute('INSERT OR REPLACE INTO settings_extension VALUES(1,?,?)',
-               (json.dumps({key: settings[key] for key in EXTENSION_KEYS if key in settings}), now()))
+               (json.dumps(extensions), now()))
 
 
 APPLICATION_METADATA = 'id,job_id,company_key,state,hash,created,updated,attempted,confirmation,screenshot'
@@ -519,12 +523,15 @@ class Store:
 
     def saved_answer(self, host, label, options, *, field=None, context=None):
         if field is not None:
-            from .field_context import field_context, approval_context, MAPPING_VERSION
-            scoped=digest(['approved_answer',field_context(host,field,context)])
+            from .field_context import field_context, approval_context, requires_application_approval, MAPPING_VERSION
+            current=field_context(host,field,context)
+            if requires_application_approval(field) and not current.get('application_agreement_job'):return None
+            scoped=digest(['approved_answer',current])
             r=self.db.execute('SELECT * FROM answers WHERE id=?',(scoped,)).fetchone()
             if r:return dict(r)
-            current=field_context(host,field,context)
             comparison=digest(approval_context(current))
+            source_scope={key:value for key,value in approval_context(current).items() if key!='options'}
+            source_matches=[]
             for candidate in self.db.execute('SELECT a.*,q.context FROM answers a JOIN question_contexts q ON q.id=a.id WHERE a.host=? ORDER BY a.updated DESC,a.id',(host,)):
                 try:previous=json.loads(candidate['context'])
                 except (ValueError,TypeError):continue
@@ -532,7 +539,20 @@ class Store:
                     # Rule updates invalidate model bindings, not an unchanged
                     # explicit user approval. Resolve still validates its value.
                     result=dict(candidate);result.pop('context');return result
-        if field is not None and field.get('application_agreement_job'):return None
+                if not current.get('workday_source_job') or not isinstance(previous,dict) or candidate['fact_key']:continue
+                prior=approval_context(previous)
+                if {key:value for key,value in prior.items() if key!='options'}!=source_scope:continue
+                # Native Workday prompt searches render different windows of
+                # the same menu. Reuse the exact approved leaf in this job and
+                # group only after it reappears with the same native value.
+                value=candidate['value']
+                matches=[list(pair) for pair in current['options'] if pair[0]==value]
+                if len(matches)==1 and [pair for pair in previous.get('options',[]) if pair[0]==value]==matches:
+                    result=dict(candidate);result.pop('context');source_matches.append(result)
+            if source_matches:
+                if len({row['value'] for row in source_matches})==1:return source_matches[0]
+                return None
+            if requires_application_approval(field):return None
         qid = self.question_key(host,label,options)
         r = self.db.execute("SELECT * FROM answers WHERE id=?",(qid,)).fetchone()
         if not r and '|' in host:
@@ -606,20 +626,39 @@ class Store:
         with self.transaction():
             existing=self.db.execute('SELECT id,payload FROM jobs WHERE url=?',(job['url'],)).fetchone()
             key=existing['id'] if existing else job['id']
+            previous=json.loads(existing['payload']) if existing else None
             from .posting_inspection import needs_details
-            if existing and needs_details(job):
-                previous=json.loads(existing['payload'])
-                # Aggregator titles omit seasons and locations. Keep the employer's
-                # complete posting until another employer read refreshes it.
-                if not needs_details(previous) and (previous.get('_employer_posting_read') or previous.get('answer_scope')
-                        or job.get('source','').startswith('simplify:') and previous.get('source','').startswith(('gh:','ash:','lv:'))):
+            if previous and not (job.get('_employer_posting_read') or job.get('answer_scope')) and needs_details(job):
+                # The discovery source can remain an aggregator after an exact
+                # employer read. A sparse rediscovery cannot replace that read.
+                verified=previous.get('_employer_posting_read') or previous.get('answer_scope')
+                native=previous.get('source','').startswith(('gh:','ash:','lv:'))
+                index=job.get('source','').startswith(('simplify:','tech-internships:'))
+                if (verified or native and index) and not needs_details(previous):
                     job=previous
             payload={**job,'id':key}
-            if job.get('answer_scope') and existing:
-                previous=json.loads(existing['payload'])
+            material_fields=('title','location','description','employment_type','employment_countries')
+            refreshed=(previous is not None and job.get('_employer_posting_read') and
+                       any(job.get(k)!=previous.get(k) for k in material_fields))
+            if refreshed and job['host']=='jobs.ashbyhq.com':
+                # Only clear a local, unattempted package. An existing remote
+                # operation or retry reservation must keep its original evidence.
+                protected=self.db.execute('''SELECT 1 FROM draft_operations WHERE job_id=?
+                    UNION ALL SELECT 1 FROM remote_draft_steps WHERE job_id=?
+                    UNION ALL SELECT 1 FROM retry_authorizations WHERE job_id=? LIMIT 1''',(key,key,key)).fetchone()
+                if not protected and self.discard_prepared([key]):
+                    self.event('prepared_posting_changed',key,{})
+            if job.get('answer_scope') and existing and not refreshed:
                 payload['_listing_hash']=previous.get('_listing_hash') or digest({k:previous.get(k,'') for k in ('url','company','title','location','description')})
             else:
                 payload['_listing_hash']=digest({k:job.get(k,'') for k in ('url','company','title','location','description')})
+            if (previous and job.get('source','').startswith('gh:') and not job.get('_greenhouse_form_pay_checked')
+                    and previous.get('_greenhouse_form_pay_checked')
+                    and previous.get('_listing_hash')==payload['_listing_hash']):
+                # The board list does not include questions. Carry the evidence
+                # only across a refresh of the same unchanged posting.
+                payload['_greenhouse_form_pay_checked']=previous['_greenhouse_form_pay_checked']
+                payload['_greenhouse_form_hourly_rate']=previous.get('_greenhouse_form_hourly_rate')
             ck=self.company(job['company'])
             self.db.execute("""INSERT INTO jobs(id,company,company_key,title,url,host,source,payload,first_seen,updated)
              VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET
@@ -657,8 +696,10 @@ class Store:
         if decision:raise Blocked(decision[0])
 
     def block(self, jid, reason, detail=""):
-        self.db.execute("UPDATE jobs SET status='blocked',reason=?,updated=? WHERE id=? AND id NOT IN (SELECT job_id FROM job_decisions)",(reason + (": " + detail if detail else ""),now(),jid))
-        self.event("blocked",jid,{"reason":reason,"detail":detail})
+        text=reason + (": " + detail if detail else "")
+        changed=self.db.execute("UPDATE jobs SET status='blocked',reason=?,updated=? WHERE id=? AND id NOT IN (SELECT job_id FROM job_decisions) AND NOT (status='blocked' AND reason IS ?)",(text,now(),jid,text)).rowcount
+        unchanged=not changed and self.db.execute("SELECT 1 FROM jobs WHERE id=? AND status='blocked' AND reason IS ?",(jid,text)).fetchone()
+        if not unchanged:self.event("blocked",jid,{"reason":reason,"detail":detail})
 
     def application_history(self, settings=None, states=None):
         """Narrow history rows with current and originally recorded company identities.
@@ -704,25 +745,22 @@ class Store:
             if (not reserved or reserved['job_id']!=job['id']
                     or reserved['state'] not in ('prepared','submitting','awaiting_verification')):
                 raise Blocked('application_changed','The current application reservation is not valid for this posting')
-        from .util import application_identity
-        identity=application_identity(job['url'])
+        from .util import application_history_key,application_history_keys
+        identities=set(application_history_keys(job['url'],job.get('_greenhouse_internal_job_id')))
+        match_internal=len(identities)>1
         # Different feeds use /application, /apply, embed and tracked links for
         # the same requisition. Company cooldowns expire; duplicate protection
         # must remain, including rejected and unresolved attempts.
-        history=self.db.execute("""SELECT a.id,a.state,a.job_id,j.url FROM application_records a
-            JOIN jobs j ON j.id=a.job_id WHERE a.state!='prepared' AND a.job_id!=?
-            UNION ALL SELECT '', 'manually_applied',d.job_id,j.url FROM job_decisions d
-            JOIN jobs j ON j.id=d.job_id WHERE d.decision='manually_applied' AND d.job_id!=?""",
-            (job['id'],job['id']))
+        history=self.db.execute("""SELECT j.url,
+            CASE WHEN ? AND json_type(j.payload,'$._greenhouse_internal_job_id')='integer'
+                THEN json_extract(j.payload,'$._greenhouse_internal_job_id') END AS internal_job_id
+            FROM application_records a CROSS JOIN jobs j ON j.id=a.job_id WHERE a.state!='prepared' AND a.job_id!=?
+            UNION ALL SELECT j.url,CASE WHEN ? AND json_type(j.payload,'$._greenhouse_internal_job_id')='integer'
+                THEN json_extract(j.payload,'$._greenhouse_internal_job_id') END
+            FROM job_decisions d CROSS JOIN jobs j ON j.id=d.job_id WHERE d.decision='manually_applied' AND d.job_id!=?""",
+            (match_internal,job['id'],match_internal,job['id']))
         for previous in history:
-            prior=application_identity(previous['url'])
-            # A board rename can retain the Ashby posting UUID. Hold a matching
-            # UUID across tenants conservatively; this comparison never grants
-            # navigation, merges jobs or rewrites historical company identity.
-            ashby_uuid_match=identity[0]==prior[0]=='ashby' and identity[2]==prior[2]
-            greenhouse_region_match=({identity[0],prior[0]}=={'job-boards.greenhouse.io','job-boards.eu.greenhouse.io'}
-                                     and identity[1:]==prior[1:])
-            if prior==identity or ashby_uuid_match or greenhouse_region_match:
+            if not identities.isdisjoint(application_history_keys(previous['url'],previous['internal_job_id'])):
                 raise Blocked('duplicate_or_uncertain','This requisition already has a recorded attempt under another link')
         ck=self.company(job["company"],s)
         if ck in {self.company(x,s) for x in s["skip_companies"]+s["interview_companies"]}:
@@ -730,10 +768,18 @@ class Store:
         all_active=self.application_history(s,('submitting','unknown','confirmed','awaiting_verification'))
         if application_id is not None:
             all_active=[row for row in all_active if row['id']!=application_id]
-        manual=[{'state':'manually_applied','created':r['created'],'attempted':r['created'],
-                 'company_keys':{self.company(r['company'],s)}}
-                for r in self.db.execute("SELECT d.created,j.company FROM job_decisions d JOIN jobs j ON j.id=d.job_id WHERE d.decision='manually_applied'")]
-        all_active.extend(manual)
+        # The same employer receipt can mark several discovery links as applied.
+        # Count the first record for that requisition while retaining its company aliases.
+        manual={}
+        for row in self.db.execute("""SELECT d.created,j.company,j.url FROM job_decisions d
+                JOIN jobs j ON j.id=d.job_id WHERE d.decision='manually_applied'
+                ORDER BY d.created,d.job_id"""):
+            record=manual.setdefault(application_history_key(row['url']),{
+                'state':'manually_applied','created':row['created'],
+                'attempted':row['created'],'company_keys':set(),
+            })
+            record['company_keys'].add(self.company(row['company'],s))
+        all_active.extend(manual.values())
         active=[row for row in all_active if ck in row['company_keys']]
         if any(r["state"]=="awaiting_verification" for r in active):
             raise Blocked("company_verification_pending","Complete the earlier application verification first")

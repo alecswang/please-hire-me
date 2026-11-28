@@ -1,4 +1,5 @@
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,6 +38,53 @@ def test_us_compound_ethnicity_requires_both_confirmed_sources(store,job,package
 def test_ethnicity_never_infers_missing_identity_or_foreign_categories(store,facts,location):
     store.put_facts(facts)
     assert _us_eeo_ethnicity(store,{'label':'What is your ethnicity?*','options':OPTIONS},{'location':location}) is None
+
+
+def test_workday_ethnicity_checkbox_uses_native_hispanic_field_identity(store,job):
+    host='acme.wd5.myworkdayjobs.com'
+    job={**job,'host':host,'location':'Eden Prairie, MN United States of America'}
+    field={'label':'Ethnicity*','type':'checkbox','options':['Yes','No'],'required':True,
+           'ref':{'id':'personalInfoUS--hispanicOrLatino','name':'hispanicOrLatino'}}
+    with pytest.raises(Blocked):
+        resolve(store,host,field,context=job)
+    store.put_facts({'hispanic_latino':'No'})
+    assert resolve(store,host,field,context=job)['value']=='No'
+    for changed in ({**field,'ref':{'id':'personalInfoUS--ethnicity','name':'ethnicity'}},
+                    {**field,'options':['Yes','No','Other']}):
+        with pytest.raises(Blocked):
+            resolve(store,host,changed,context=job)
+
+
+def test_native_numeric_question_rejects_previously_approved_text(store,job):
+    from hireme.workday_browser_questions import bind_numbers
+    from hireme.workday_native import QUESTION_TYPES
+
+    host='acme.wd5.myworkdayjobs.com'
+    job={**job,'host':host,'url':f'https://{host}/External/job/Austin/Software-Intern_R1',
+         '_workday_questionnaires':{'primary':'233'}}
+    field={'label':'What is your desired annual salary?*','type':'text','options':[],'required':True,
+           'ref':{'id':'primaryQuestionnaire--q7'}}
+    qid=store.ask(job['id'],host,field['label'],[],field=field,context=job)
+    store.answer_question(qid,'Negotiable')
+    assert resolve(store,host,field,context=job)['value']=='Negotiable'
+    number_type=next(key for key,value in QUESTION_TYPES.items() if value=='number')
+    response={'id':'233','questions':[{'id':'q7','type':{'id':number_type},
+                                      'body':'<p>What is your desired annual salary?</p>'}]}
+    read=[]
+    def evaluate(script,url):
+        read.append(url)
+        return response
+    browser=SimpleNamespace(job=job,owner_verified=True,workday_number_questions={},
+                            page=SimpleNamespace(evaluate=evaluate))
+    foreign={**field,'ref':{'id':'primaryQuestionnaire--q8'}}
+    wrong_label={**field,'label':'What is your current salary?'}
+    bind_numbers(browser,[field,foreign,wrong_label])
+    assert field['workday_numeric'] is True and not foreign.get('workday_numeric') and not wrong_label.get('workday_numeric')
+    assert read==[f'https://{host}/wday/calypso/cxs/common/acme/questionnaire/233']
+    with pytest.raises(Blocked,match='numeric_answer_needed'):
+        resolve(store,host,field,context=job)
+    store.answer_question(qid,'40000')
+    assert resolve(store,host,field,context=job)['value']=='40000'
 
 
 @pytest.mark.parametrize('missing',['work_authorized_us','unrestricted_authorization','needs_sponsorship',None])

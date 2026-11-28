@@ -19,6 +19,31 @@ SECRET='Example42!xyz'
 TOKEN='a'*96
 
 
+def test_readback_cannot_unlock_other_jobs_or_an_active_application_operation(store,job):
+    from hireme.draft_journal import DraftJournal
+    from hireme.workday_accounts import _authorized_readback
+
+    job={**job,'id':digest(URL),'host':urlsplit(URL).hostname,'url':URL}
+    store.upsert_job(job)
+    store.update_settings({'live_enabled':False})
+    binding=digest('profile')
+    journal=DraftJournal(store,job)
+    operation=journal.intent([('ui','final')],'ui:submit',
+                             {'profile_binding':binding,'remote_application_hash':digest('draft')},{})
+    store.db.execute("UPDATE draft_operations SET state='unknown' WHERE id=?",(operation,))
+    assert store.settings()['live_enabled'] is False
+    agent=SimpleNamespace(store=store,job=job,binding=binding,workday_readback_attempt='attempt',operation=None)
+    assert not _authorized_readback(agent)
+    row={'job_id':job['id'],'state':'unknown'}
+    store.application_record=lambda key: row if key=='attempt' else None
+    assert _authorized_readback(agent)
+    agent.operation=object()
+    assert not _authorized_readback(agent)
+    agent.operation=None
+    agent.binding=digest('other profile')
+    assert not _authorized_readback(agent)
+
+
 def auth_html():
     return '''<!doctype html><h1>Software Engineer Intern Summer 2027</h1>
     <div data-automation-id="signInContent"><h2>Sign In</h2><div id=auth></div></div>
@@ -54,7 +79,7 @@ def account_browser(store,monkeypatch):
     store.upsert_job(job);store.update_settings({'live_enabled':False,'allowed_application_ats':['workday']})
     configure(store,SECRET,SECRET,accept_account_terms=True)
     store.update_settings({'live_enabled':True,'employer_accounts':True,'gmail_verification':True})
-    state={'writes':[],'activated':False,'logged_in':False,'nonce':0,'mode':'normal','activation_gets':0,'unexpected':[]}
+    state={'writes':[],'activated':False,'logged_in':False,'nonce':0,'mode':'normal','activation_gets':0,'unexpected':[],'mail_reads':0}
     owner=store.facts()['email']['value']
     class Response:
         def __init__(self,status,data,ctype='application/json'):
@@ -73,11 +98,16 @@ def account_browser(store,monkeypatch):
             assert store.db.execute('SELECT 1 FROM mail_consumptions').fetchone()
             state['activation_gets']+=1;state['activated']=True;return Response(200,auth_html(),'text/html')
         if request.method=='GET' and request.url==URL:return Response(200,auth_html(),'text/html')
+        if request.method=='GET' and parsed.path=='/External/registration-return':return Response(200,{})
         if request.method=='POST' and parsed.path in {'/en-US/External/register','/en-US/External/login'}:
             action=parsed.path.rsplit('/',1)[-1];body=parse_qs(request.post_data)
             assert body=={'username':[owner],'password':[SECRET],'sessionSecureToken':['nonce-'+str(state['nonce'])]}
             assert store.db.execute('SELECT state FROM employer_accounts').fetchone()[0]==('creating' if action=='register' else 'signing_in')
             state['writes'].append(action)
+            if action=='register' and state['mode']=='redirect_delayed_mail':
+                response=Response(303,'','text/html')
+                response.headers['location']='/External/registration-return'
+                return response
             if state['mode']=='lost_ack_owned' and action=='register':
                 state['logged_in']=True;state['activated']=True
                 return Response(503,{'type':'SUCCESS'})
@@ -94,7 +124,14 @@ def account_browser(store,monkeypatch):
             {'name':'Authentication-Results','value':'mx.google.com; dkim=pass header.i=@otp.workday.com;'}],
             'body':{'data':body}}}
     class Messages:
-        def list(self,**kwargs):return SimpleNamespace(execute=lambda:{'messages':[{'id':'activation-message'}]} if state['mode'] not in {'no_mail','lost_ack'} else {})
+        def list(self,**kwargs):
+            def execute():
+                state['mail_reads']+=1
+                if (state['mode'] in {'no_mail','lost_ack'}
+                        or state['mode']=='redirect_delayed_mail' and state['mail_reads']<2):
+                    return {}
+                return {'messages':[{'id':'activation-message'}]}
+            return SimpleNamespace(execute=execute)
         def get(self,**kwargs):return SimpleNamespace(execute=mail)
     api=Messages()
     monkeypatch.setattr('hireme.gmail.GmailClient',lambda selected:SimpleNamespace(email=owner,
@@ -216,6 +253,34 @@ def test_activation_mail_arriving_after_uncertain_registration_can_resume(store,
     assert state['writes']==['register','login'] and state['activation_gets']==1
 
 
+def test_registration_redirect_waits_for_independent_mail_before_activation(store,account_browser):
+    browser,state=account_browser
+    state['mode']='redirect_delayed_mail';browser.account_verification_timeout=3
+    assert authenticate(browser)
+    assert state['writes']==['register','login'] and state['activation_gets']==1 and state['mail_reads']>=2
+    events=[(row['kind'],json.loads(row['detail'])) for row in store.db.execute(
+        "SELECT kind,detail FROM events WHERE kind IN ('workday_account_operation_uncertain',"
+        "'workday_account_registration_mail_verified','workday_account_activation_intent') ORDER BY seq")]
+    assert [kind for kind,_ in events]==['workday_account_operation_uncertain',
+        'workday_account_registration_mail_verified','workday_account_activation_intent']
+    assert events[0][1]['http_status']==303
+
+
+def test_selected_application_can_check_mail_for_one_uncertain_registration(store,account_browser):
+    from hireme.job_holds import hold,ready
+    browser,state=account_browser
+    store.update_settings({'adaptive_browser':True})
+    state['mode']='lost_ack'
+    with pytest.raises(Blocked,match='account_result_uncertain'):authenticate(browser)
+    hold(store,browser.job,'account_result_uncertain')
+    assert not ready(store,browser.job)
+    assert ready(store,browser.job,selected_live=True)
+    assert state['writes']==['register'] and state['mail_reads']==1
+    key=store.db.execute('SELECT id FROM employer_accounts').fetchone()[0]
+    store.event('workday_account_activation_intent',key,{})
+    assert not ready(store,browser.job,selected_live=True)
+
+
 def test_pause_after_recovery_mail_prevents_activation_transport(store,account_browser,monkeypatch):
     from hireme.workday_account_mail import find_activation
     browser,state=account_browser;state['mode']='lost_ack_mail'
@@ -250,9 +315,19 @@ def test_recovery_mail_requires_a_dispatched_registration_intent(store,account_b
     key=AccountVault(store).begin_creation(ORIGIN,'acme')
     store.db.execute("UPDATE employer_accounts SET state='uncertain' WHERE id=?",(key,))
     store.event('workday_account_operation_uncertain',key,{'operation':'register','dispatched':False})
-    with pytest.raises(Blocked,match='account_result_uncertain'):authenticate(browser)
+    with pytest.raises(Blocked,match='workday_account_request_not_sent'):authenticate(browser)
     assert not state['writes'] and state['activation_gets']==0
     assert not store.db.execute('SELECT 1 FROM mail_consumptions').fetchone()
+
+
+def test_rejected_workday_account_requires_signin_review_without_registration(store,account_browser):
+    from hireme.workday_account_policy import credentials
+    browser,state=account_browser
+    credentials(store,browser.job,create=True)
+    key=AccountVault(store).begin_creation(ORIGIN,'acme')
+    store.db.execute("UPDATE employer_accounts SET state='rejected' WHERE id=?",(key,))
+    with pytest.raises(Blocked,match='workday_account_rejected_review'):authenticate(browser)
+    assert not state['writes']
 
 
 def test_missing_mail_keeps_creation_pending_instead_of_resending_it(store,account_browser):

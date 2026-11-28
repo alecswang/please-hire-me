@@ -14,6 +14,7 @@ import secrets
 import time
 from urllib.parse import urlsplit, urlunsplit,parse_qsl,urlencode
 
+from . import form_interaction
 from .browser import Browser, _document_kind, _prefilled, submission_receipt
 from .browser_agent_protocol import UIOperation, guard_pending, origin, read_request
 from .browser_observation import ACTIONS, CONTROLS, identity, observe
@@ -71,6 +72,9 @@ class AdaptiveBrowser(Browser):
         self.planner=planner;self.operation=None;self.job=None;self.allowed_origin=None
         self.stopped_reason=None;self.journal=None;self.completed_steps=[];self.uploads={}
         self.account_operation=None;self.account_posting_verified=False;self.workday_account_attempted=False;self.account_tokens={}
+        self.source_choices_for_review={}
+        self.workday_source_groups={}
+        self.workday_review_steps=[]
 
     def __enter__(self):
         super().__enter__()
@@ -143,7 +147,7 @@ class AdaptiveBrowser(Browser):
             # Let the site's verification client run; no challenge controls are
             # exposed as agent actions. A visible challenge stops the loop.
             verification=parsed.hostname in {'www.google.com','www.gstatic.com','www.recaptcha.net','recaptcha.google.com','hcaptcha.com'} or (parsed.hostname or '').endswith('.hcaptcha.com')
-            if verification and request.resource_type!='document' and request.method in {'GET','POST','OPTIONS'}:
+            if verification and (request.resource_type!='document' or self.current_host in form_interaction.HOSTS and request.frame!=self.page.main_frame) and request.method in {'GET','POST','OPTIONS'}:
                 return route.continue_()
             if same and request.method not in {'GET','HEAD','OPTIONS'}:
                 if self.operation:self.operation.denied=True
@@ -157,6 +161,12 @@ class AdaptiveBrowser(Browser):
 
     def _check(self):
         from .browser_observation import retry_dom_read
+        try:
+            return retry_dom_read(self.page,self._check_page,checkpoint=self.store.checkpoint)
+        except form_interaction.VerificationPrompt as prompt:
+            if self.attempted or self.current_host not in form_interaction.HOSTS:raise
+            checkpoint=self.operation.boundary.check if self.operation else self.store.checkpoint
+            form_interaction.wait_for_operator(self,prompt,checkpoint)
         return retry_dom_read(self.page,self._check_page,checkpoint=self.store.checkpoint)
 
     def _check_page(self):
@@ -184,10 +194,9 @@ class AdaptiveBrowser(Browser):
         if not getattr(self,'owner_verified',True) and self.page.get_by_role('heading',name=re.compile(r'^sign in$',re.I)).count():
             if self.page.locator('button,a').filter(has_text=re.compile(r'^sign in with (?:email|google|linkedin)$',re.I)).filter(visible=True).count():
                 raise Blocked('account_blocked','Sign in using the app’s dedicated employer browser, then resume this saved application')
-        frames=self.page.locator('iframe[src*="bframe"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"]')
-        if frames.evaluate_all('''nodes=>nodes.some(e=>e.checkVisibility({visibilityProperty:true,opacityProperty:true})&&
-            e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0)'''):
-            raise Blocked('captcha_blocked')
+        manual=self.current_host in form_interaction.HOSTS
+        prompt=form_interaction.verification_prompt(self.page,email_codes=manual)
+        if prompt:raise prompt
 
     def _receipt(self,text,before=''):
         if submission_receipt(text,before):return True
@@ -289,6 +298,7 @@ class AdaptiveBrowser(Browser):
             'browser_agent':{'version':VERSION,'profile_binding':self.binding,'last_url':_clean_url(self.page.url),
                 'complete':complete,'uploaded_documents':list(self.uploads.values()),
                 **({'remote_application_hash':self.workday_application_hash} if getattr(self,'workday_application_hash',None) else {}),
+                **({'workday_review_steps':list(self.workday_review_steps)} if self.workday_review_steps else {}),
                 'completed_steps':self.completed_steps}}
 
     def _resolve(self,field,previous):
@@ -319,6 +329,8 @@ class AdaptiveBrowser(Browser):
             return next(f['value'] for f in observe(self.page)['fields'] if f['ui_id']==identity(field))
         if field['type']=='checkbox':
             return 'Yes' if control.evaluate('(e)=>!!e.checked||e.getAttribute("aria-checked")==="true"') else 'No'
+        if field['type']=='checkbox-group':
+            return next(f['value'] for f in observe(self.page)['fields'] if f['ui_id']==identity(field))
         if field['type']=='radio':
             for i,value in enumerate(field['options']):
                 if self._control_ui(field,i).evaluate('(e)=>!!e.checked||e.getAttribute("aria-checked")==="true"'):return value
@@ -333,6 +345,9 @@ class AdaptiveBrowser(Browser):
         matches=[f for f in fresh['fields'] if f['ui_id']==identity(field)]
         if len(matches)!=1:raise Blocked('form_changed',field['label'])
         actual=matches[0]
+        if field['type']=='checkbox-group' and (field['options'],field.get('option_values'))!=(
+                actual['options'],actual.get('option_values')):
+            raise Blocked('form_changed',field['label'])
         return self.page.locator(CONTROLS).nth(actual['indices'][option] if option is not None else actual['index'])
 
     def _matches(self,answer):
@@ -438,6 +453,9 @@ class AdaptiveBrowser(Browser):
     def _choices(self,view):
         choices=[];answers=[];documents=[];pending=[]
         self._bind_history(view)
+        if self.job.get('_workday_questionnaires'):
+            from .workday_browser_questions import bind_numbers
+            bind_numbers(self,view['fields'])
         previous=[answer for step in self.completed_steps for answer in step['answers']]
         self.questions=[f['label'] for f in view['fields']]
         # Posting pages may contain contact/newsletter controls. Prefer their
@@ -469,6 +487,13 @@ class AdaptiveBrowser(Browser):
                 continue
             if field['type']=='combobox' and not field['options'] and field.get('selected_options'):
                 field.update(options=field['selected_options'],option_values=field['selected_options'])
+            workday_source=(field.get('prompt_ref',{}).get('automation')=='formField-source'
+                            and re.fullmatch(r'How did you hear about us\?[ *✱]*',field['label'],re.I))
+            if workday_source:
+                field['workday_source_group']=self.workday_source_groups.get(field['ui_id'],'')
+            if workday_source and field.get('options_visible') and field['options']:
+                observed=self.source_choices_for_review.setdefault(field['ui_id'],[])
+                observed.extend(option for option in dict.fromkeys(field['options']) if option not in observed)
             if field['type']=='combobox' and not field['options']:
                 if field.get('option_groups'):
                     probe={**field,'options':field['option_groups'],'option_values':field['option_groups']}
@@ -502,13 +527,21 @@ class AdaptiveBrowser(Browser):
                 if lookup:
                     choices.append(lookup)
                     continue
+                reviewed=self.source_choices_for_review.get(field['ui_id']) if workday_source else None
+                if field['required'] and not field['options'] and reviewed:
+                    # The closed menu has no actionable controls. Keep the
+                    # native labels for review without treating them as live.
+                    pending.append(({**field,'options':list(reviewed)},'discovery_source_choice_review'))
+                    continue
             if field['type']=='combobox' and field['options']:
                 self.option_cache[field['ui_id']]={k:field[k] for k in ('options','option_values') if k in field}
                 if field.get('workday_prompt') and field.get('options_visible'):
                     from .answers import _discovery_answer
                     try:
                         discovery=_discovery_answer(field['label'],[],self.job)
-                        listed=_discovery_answer(field['label'],field['options'],self.job) if discovery else None
+                        listed=(_discovery_answer(field['label'],field['options'],self.job) or
+                                (workday_source and self.store.saved_answer(self.job['answer_scope'],field['label'],
+                                    field['options'],field=field,context=self.job))) if discovery else None
                     except Blocked:discovery=None;listed=None
                     if discovery and not listed:
                         position=self._scroll_prompt_options(field)
@@ -605,6 +638,9 @@ class AdaptiveBrowser(Browser):
     def _choose(self,view,choices):
         # Filling resolved facts is a deterministic tool operation. The planner
         # is used for navigation/competing actions, not to invent field values.
+        if self.current_host=='jobs.ashbyhq.com':
+            resume=next((a for a in choices if a['kind']=='upload' and a['document']['kind']=='resume'),None)
+            if resume:return resume
         immediate=[a for a in choices if a['kind'] in {'options','expand','scroll_options','close_options','search','fill','upload','add'}]
         if immediate:
             priority={'options':0,'expand':0,'scroll_options':0,'close_options':0,'search':1,'fill':2,'add':3,'upload':4}
@@ -635,6 +671,14 @@ class AdaptiveBrowser(Browser):
         field=answer['field'];value=answer['value'];control=self._control_ui(field)
         if field['type']=='checkbox':
             if self._read_value(field)!=value:control.click()
+        elif field['type']=='checkbox-group':
+            from .answers import selections
+            chosen=selections(value,field['options'])
+            if not chosen:raise Blocked('option_mismatch',field['label'])
+            for index,option in enumerate(field['options']):
+                item=self._control_ui(field,index)
+                checked=item.evaluate('(e)=>!!e.checked||e.getAttribute("aria-checked")==="true"')
+                if checked!=(option in chosen):item.click()
         elif field['type']=='radio':self._control_ui(field,field['options'].index(value)).click()
         elif field['type']=='select':control.select_option(value=field['option_values'][field['options'].index(value)])
         elif field['type']=='combobox':
@@ -648,7 +692,9 @@ class AdaptiveBrowser(Browser):
             if options.count()!=1:raise Blocked('option_mismatch',field['label'])
             options.click()
         else:
-            control.fill(textarea_value(value) if field['type']=='textarea' else value)
+            if field['type'] in {'text','textarea','email','tel','search','url','number'}:
+                form_interaction.enter_text(self,control,textarea_value(value) if field['type']=='textarea' else value)
+            else:control.fill(value)
             control.blur()
 
     def _prompt_option(self,field,value,*,group=False):
@@ -700,6 +746,7 @@ class AdaptiveBrowser(Browser):
 
     def _perform(self,choice,view,answers,documents):
         kind=choice['kind']
+        if kind in {'fill','search','upload'}:form_interaction.pace(self)
         if kind=='scroll_options':
             self._check()
             if not self._scroll_prompt_options(choice['field'],perform=True):raise Blocked('browser_no_progress')
@@ -742,6 +789,11 @@ class AdaptiveBrowser(Browser):
             if not expanded:raise Blocked('unsupported_widget','The native choice group did not expose its child options')
             if not hasattr(self,'expanded_groups'):self.expanded_groups=set()
             self.expanded_groups.add((choice['field']['ui_id'],choice['value'],tuple(choice['field'].get('option_groups',[]))))
+            if 'workday_source_group' in choice['field']:
+                key=choice['field']['ui_id']
+                if self.workday_source_groups.get(key)!=choice['value']:
+                    self.source_choices_for_review.pop(key,None)
+                    self.workday_source_groups[key]=choice['value']
             self.memory.append({'action':choice['label'],'result':'choices expanded'})
             return
         if kind=='close_options':
@@ -805,7 +857,7 @@ class AdaptiveBrowser(Browser):
                 if choice['field'].get('workday_prompt'):
                     control.fill('')
                     control.press_sequentially(query,delay=20)
-                else:control.fill(query)
+                else:form_interaction.enter_text(self,control,query)
                 if choice['field'].get('search_on_enter'):control.press('Enter')
                 self.searched.add(choice['field']['ui_id'])
                 if not hasattr(self,'search_queries'):self.search_queries={}
@@ -857,6 +909,17 @@ class AdaptiveBrowser(Browser):
                 self.page.wait_for_timeout(100)
             else:
                 reason='browser_draft_uncertain' if operation.record else 'browser_no_progress'
+                if kind=='fill' and operation.record and self.job['host'].endswith('.myworkdayjobs.com'):
+                    field=choice['field']
+                    same_label=[item for item in fresh['fields'] if item['label']==field['label']]
+                    self.store.event('workday_fill_unverified',self.job['id'],{
+                        'operation_id':operation.record,'label':field['label'],'widget':field['type'],
+                        'same_control':any(item['ui_id']==field['ui_id'] for item in same_label),
+                        'observed_controls':len(same_label),
+                        'visible_value_length':len(same_label[0]['value']) if len(same_label)==1 else None,
+                        'approved_value_length':len(choice['answer']['value']),
+                        'acknowledged_writes':sum(item.get('ok') is True for item in operation.responses.values()),
+                    })
                 raise Blocked(reason,'The browser action did not reach a verified result: '+choice['label']+
                     f' (writes={len(operation.requests)}, acknowledgements={len(operation.responses)}, changed={changed})')
             if self._receipt(fresh['text'],view['text']):
@@ -875,6 +938,10 @@ class AdaptiveBrowser(Browser):
                 step={'fields':view['fields'],'answers':answers,'documents':documents,'url':_clean_url(view['url']),
                     'operation_id':operation.record}
                 from .workday_site import HOST
+                if self.workday_review_steps and operation.record:
+                    from .workday_browser_continuation import review_page_signature
+                    reviewed={review_page_signature(view['fields']),digest(sorted(identity(field) for field in view['fields']))}
+                    self.workday_review_steps=[page for page in self.workday_review_steps if page not in reviewed]
                 if not HOST.fullmatch(self.job['host']) or _step_key(step) not in {_step_key(old) for old in self.completed_steps}:
                     self.completed_steps.append(step)
                 self.opened.clear()
@@ -921,9 +988,18 @@ class AdaptiveBrowser(Browser):
         self.attempted=True;self.operation=operation
         try:
             self._click(choice['action'])
-            deadline=time.monotonic()+getattr(self,'receipt_timeout',45)
+            receipt_seconds=getattr(self,'receipt_timeout',45)
+            deadline=time.monotonic()+receipt_seconds
+            human_deadline=None
             while time.monotonic()<deadline:
-                self._check();text=self._outcome_text()
+                try:self._check()
+                except form_interaction.VerificationPrompt as prompt:
+                    if self.current_host not in form_interaction.HOSTS:raise
+                    if human_deadline is None:human_deadline=time.monotonic()+self.human_verification_seconds
+                    form_interaction.wait_for_operator(self,prompt,operation.boundary.check,deadline=human_deadline)
+                    deadline=time.monotonic()+receipt_seconds
+                    continue
+                text=self._outcome_text()
                 receipt=self._receipt(text,before)
                 workday=(self.job['host'].endswith('.myworkdayjobs.com')
                          and urlsplit(self.job['url']).hostname==self.job['host'])
@@ -955,12 +1031,18 @@ class AdaptiveBrowser(Browser):
         finally:self.operation=None
 
     def _restore_package(self):
+        from .workday_site import HOST
+        workday=bool(HOST.fullmatch(self.job['host']))
         row=self.store.db.execute("SELECT package,hash FROM applications WHERE job_id=? AND state='prepared'",(self.job['id'],)).fetchone()
         package=json.loads(row['package']) if row else None
         checksum=row['hash'] if row else None
         if not package or not package.get('browser_agent'):
             checkpoint=self.store.db.execute("SELECT detail FROM events WHERE kind='browser_agent_checkpoint' AND subject=? ORDER BY seq DESC LIMIT 1",(self.job['id'],)).fetchone()
-            if not checkpoint:return None
+            if not checkpoint:
+                if workday and self.store.db.execute("SELECT 1 FROM draft_operations WHERE job_id=? AND operation LIKE 'ui:%' AND state='acknowledged' LIMIT 1",
+                                                     (self.job['id'],)).fetchone():
+                    raise Blocked('browser_draft_review','Workday acknowledged an operation before a continuation checkpoint was saved')
+                return None
             checkpoint=json.loads(checkpoint['detail']);package=checkpoint.get('package');checksum=checkpoint.get('package_hash')
         if not isinstance(package,dict):raise Blocked('browser_package_invalid')
         metadata=package.get('browser_agent')
@@ -970,26 +1052,59 @@ class AdaptiveBrowser(Browser):
         if metadata.get('profile_binding')!=self.binding:raise Blocked('browser_profile_changed')
         target=metadata.get('last_url')
         if not isinstance(target,str) or origin(target)!=self.allowed_origin:raise Blocked('package_destination_mismatch')
-        from .workday_site import HOST
         acknowledged=list(self.store.db.execute(
-            "SELECT operation FROM draft_operations WHERE job_id=? AND operation LIKE 'ui:%' AND state='acknowledged'",(self.job['id'],)))
-        transient=HOST.fullmatch(self.job['host']) and all(row['operation']=='ui:entry' for row in acknowledged)
-        if metadata.get('completed_steps')==[] and metadata.get('uploaded_documents')==[] and (not acknowledged or transient):
-            # No answer, upload or completed step will be reused. A newly
-            # confirmed value can invalidate the old local preview; resolve a
-            # fresh package instead of requiring its stale answers to validate.
-            remote=metadata.get('remote_application_hash')
-            if (transient and remote and remote==getattr(self,'workday_application_hash',None)
-                    and self.job.get('_workday_saved_application',{}).get('remote_application_hash')==remote):
+            "SELECT operation,target FROM draft_operations WHERE job_id=? AND operation LIKE 'ui:%' AND state='acknowledged'",(self.job['id'],)))
+        initial_workday_draft=(workday and acknowledged
+                               and all(row['operation']=='ui:entry' for row in acknowledged))
+        if metadata.get('completed_steps')==[] and metadata.get('uploaded_documents')==[]:
+            if not acknowledged:return None
+            if initial_workday_draft:
+                # The posting still offers Apply on some tenants after an
+                # empty entry. Keep the acknowledged ID and use Candidate
+                # Home's continuation. It may never dispatch another creation.
+                remote=metadata.get('remote_application_hash')
+                expected=getattr(self,'workday_application_hash',None)
+                targets=[json.loads(row['target']) for row in acknowledged]
+                if (not isinstance(remote,str) or not re.fullmatch('[a-f0-9]{64}',remote)
+                        or expected and expected!=remote
+                        or not any(item.get('remote_application_hash')==remote and
+                                   item.get('profile_binding')==self.binding for item in targets)):
+                    raise Blocked('browser_draft_review','The initial Workday draft has no matching acknowledgement')
+                self.workday_application_hash=remote
                 self.resume_workday=True
-            return None
+                # No existing answers or uploads will be reused.
+                return None
         # Adding a newly confirmed fact must not strand otherwise unchanged
         # saved steps. Each recorded answer/document is revalidated against
         # current sources before adopting the new aggregate facts fingerprint.
-        package['facts_hash']=digest(self.store.facts())
-        validate_package(self.store,self.job,package)
-        self.completed_steps=metadata.get('completed_steps',[])
-        if HOST.fullmatch(self.job['host']):
+        if workday:
+            from .workday_browser_continuation import (REVIEWABLE_ANSWERS, revalidate_saved_steps,
+                                                       restore_review_pages, review_page_signature)
+            self.workday_review_steps=restore_review_pages(self.store,self.job,metadata)
+            try:package=revalidate_saved_steps(self.store,self.job,package)
+            except Blocked as error:
+                proof=self.job.get('_workday_saved_application',{})
+                remote=metadata.get('remote_application_hash')
+                if (error.reason not in REVIEWABLE_ANSWERS or not remote
+                        or proof.get('remote_application_hash')!=remote or proof.get('owner_verified') is not True):
+                    raise
+                # Workday returns to its own wizard. Rebuild each previously
+                # saved page under current approval and require a native save
+                # for every page before finalization, even across restarts.
+                for step in metadata['completed_steps']:
+                    signature=review_page_signature(step['fields'])
+                    if signature not in self.workday_review_steps:self.workday_review_steps.append(signature)
+                self.completed_steps=[]
+                self.store.event('workday_saved_answers_need_review',self.job['id'],
+                                 {'reason':error.reason,'page_count':len(self.workday_review_steps)})
+            else:
+                metadata=package['browser_agent']
+                self.completed_steps=metadata.get('completed_steps',[])
+        else:
+            package['facts_hash']=digest(self.store.facts())
+            validate_package(self.store,self.job,package)
+            self.completed_steps=metadata.get('completed_steps',[])
+        if workday:
             # Workday revisits populated pages when a saved application opens.
             # Keep one copy of each identical approved step; the separate save
             # journal still retains every acknowledgement and reconciliation.
@@ -1002,7 +1117,7 @@ class AdaptiveBrowser(Browser):
                     or operation['operation'] not in {'ui:upload','ui:next'} or upload.get('profile_binding')!=self.binding):
                 raise Blocked('upload_verification_failed')
             self.uploads[upload['hash']]=upload
-        if HOST.fullmatch(self.job['host']):
+        if workday:
             # Workday's apply router needs its own authenticated continuation;
             # a cold saved URL can initialize a new, empty client session.
             remote=metadata.get('remote_application_hash')
@@ -1018,19 +1133,23 @@ class AdaptiveBrowser(Browser):
         """Continue the exact visible saved application in Candidate Home."""
         if getattr(self,'owner_verified',None) is False:
             raise Blocked('account_blocked','The employer session expired. Sign in using the app’s dedicated employer browser, then resume this saved application')
-        def find(label):
+        def find(label,*,view_label=None):
             deadline=time.monotonic()+15
+            view_only=False
             while time.monotonic()<deadline:
                 self._check();view=observe(self.page)
                 matches=[a for a in view['actions'] if a['label']==label and
                     (not a['href'] or origin(a['href'])==self.allowed_origin)]
                 if len(matches)==1:return view,matches[0]
                 if len(matches)>1:break
+                view_only=bool(view_label and any(a['label']==view_label for a in view['actions']))
                 self.page.wait_for_timeout(100)
+            if view_only:
+                raise Blocked('browser_draft_review','Candidate Home offers View Application only for the saved Workday record')
             raise Blocked('browser_draft_review','The saved Workday application has no unique '+label+' control')
         _,home=find('Candidate Home');self._click(home)
         _,related=find('Related Actions '+self.job['title']);self._click(related)
-        view,continuation=find('Continue Application')
+        view,continuation=find('Continue Application',view_label='View Application')
         # This control came from the menu for this exact posting, never a
         # similarly titled suggested role or another existing application.
         href=continuation.get('href')
@@ -1043,7 +1162,48 @@ class AdaptiveBrowser(Browser):
         choice={'id':'entry:'+continuation['ui_id'],'kind':'entry','label':continuation['label'],'action':continuation}
         self._perform(choice,view,[],[])
 
-    def apply(self,job,live=True):
+    def _wait_for_workday_answers(self,asked):
+        seconds=getattr(self.store,'workday_answer_wait_seconds',0)
+        if not seconds or self.preparing or not getattr(self,'owner_verified',False):
+            return False
+        from .workday_site import HOST
+        if not HOST.fullmatch(self.job['host']) or not self.workday_application_hash:
+            return False
+        now_mono=time.monotonic()
+        deadline=getattr(self,'answer_wait_deadline',None)
+        if deadline is None:
+            deadline=min(now_mono+seconds,getattr(self.store,'run_deadline',float('inf')))
+            self.answer_wait_deadline=deadline
+        if now_mono>=deadline:return False
+        exact_url=self.page.url
+        owner_binding=self.binding
+        self.store.event('workday_waiting_for_answers',self.job['id'],{'question_count':len(asked)})
+        notice=getattr(self.store,'workday_answer_wait_notice',None)
+        if notice:notice(len(asked))
+        placeholders=','.join('?' for _ in asked)
+        while time.monotonic()<deadline:
+            self._check()
+            self.store.check_job_decision(self.job['id'])
+            if self.page.url!=exact_url:raise Blocked('form_changed','The Workday page changed while waiting for answers')
+            resolved=self.store.db.execute(
+                f'SELECT COUNT(*) FROM questions JOIN answers USING(id) WHERE id IN ({placeholders}) AND resolved=1',
+                tuple(asked)).fetchone()[0]
+            # Reinspect only once the current batch has been answered. A
+            # partially answered batch can stay in the dashboard until then.
+            if resolved==len(asked):
+                from .browser_identity import verify_workday_account
+                if self._binding()!=owner_binding or not verify_workday_account(self):
+                    raise Blocked('account_identity_unconfirmed')
+                for field_id in self.source_choices_for_review:
+                    self.opened.discard(field_id)
+                    self.search_queries.pop(field_id,None)
+                self.expanded_groups.clear()
+                self.store.event('workday_answers_ready',self.job['id'],{'question_count':resolved})
+                return True
+            self.page.wait_for_timeout(350)
+        return False
+
+    def _apply(self,job,live=True):
         from .icims import ContentPage
         if isinstance(self.page,ContentPage):self.page=self.page.parent
         self.job=dict(job);self.preparing=not live;self.attempted=False;self.aid=None
@@ -1063,9 +1223,15 @@ class AdaptiveBrowser(Browser):
                     or job['host'] not in ATS_HOSTS|PORTAL_HOSTS|({platform_host} if platform_host else set()) and not is_workday_url(job['url'])):
                 raise Blocked('unapproved_destination')
         self.allowed_origin=origin(self.test_url or entry);self.current_host=urlsplit(self.allowed_origin).hostname
+        self.human_verification_seconds=self.store.settings()['human_verification_wait_seconds'] if live and self.current_host in form_interaction.HOSTS else 0
         self.stopped_reason=None;self.completed_steps=[];self.uploads={};self.staged_documents={};self.memory=[];self.opened=set();self.searched=set();self.search_queries={};self.option_cache={}
         self.operation=None;self.denied_write=False;self.resume_workday=False;self.history_bindings={};self.frame_entries=0;self.expanded_groups=set()
         self.workday_application_hash=None
+        self.workday_number_questions={}
+        self.workday_review_steps=[]
+        self.answer_wait_deadline=None
+        self.source_choices_for_review={}
+        self.workday_source_groups={}
         self.account_operation=None;self.account_posting_verified=False;self.workday_account_attempted=False;self.account_tokens={}
         self.job['answer_scope']=job.get('answer_scope') or job['host']+'|'+self.store.company(job['company'])
         self.store.check_job_decision(job['id']);guard_pending(self.store,job)
@@ -1181,10 +1347,17 @@ class AdaptiveBrowser(Browser):
                         if reason not in PROVIDER_FAILURES:
                             asked.add(self.store.ask(self.job['id'],self.job['answer_scope'],field['label'],field.get('options',[]),
                                 reason,field=field,context=self.job))
+                    if asked and workday:
+                        self.store.event('workday_questions_unresolved',self.job['id'],{'fields':[
+                            {'label':field['label'],'id':field.get('ref',{}).get('id'),
+                             'widget':field['type'],'reason':reason}
+                            for field,reason in pending if reason not in PROVIDER_FAILURES]})
                     if pending:
                         if not asked:raise Blocked(pending[0][1],'; '.join(f['label'] for f,_ in pending))
                         self.store.retire_questions(self.job['id'],asked)
                         self._save_partial(answers,documents)
+                        if self._wait_for_workday_answers(asked):
+                            continue
                         raise Blocked('missing_answers','; '.join(f['label'] for f,_ in pending))
                     raise Blocked('browser_no_progress','No application action is available in the current page')
                 choice=self._choose(view,choices)

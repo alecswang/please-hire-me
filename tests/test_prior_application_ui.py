@@ -18,7 +18,7 @@ def launch_mail_fixture(root,repo,port,job):
 
 
 def test_email_preferences_scan_and_exact_role_review_on_desktop_and_mobile(store,job,tmp_path):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     atomic_json(store.root/'integrations/gmail-account.json',{'email':'test@candidate.invalid'})
     atomic_json(store.root/'integrations/gmail-token.json',{})
     with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]

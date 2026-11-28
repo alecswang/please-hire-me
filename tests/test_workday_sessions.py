@@ -53,7 +53,7 @@ def test_login_retains_only_the_verified_applicant_and_always_closes_browser(sto
         context.closed = True
     context.close = close
     playwright = SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=lambda *args, **kwargs: context))
-    monkeypatch.setattr('playwright.sync_api.sync_playwright', lambda: nullcontext(playwright))
+    monkeypatch.setattr('patchright.sync_api.sync_playwright', lambda: nullcontext(playwright))
     monkeypatch.setattr('builtins.input', lambda: '')
     monkeypatch.setattr('hireme.util.public_host', lambda host: True)
     monkeypatch.setattr(sessions, 'read_profile', lambda page: profile(store, data={
@@ -94,7 +94,7 @@ def test_dashboard_login_retains_verified_session_before_window_closes(store,mon
         return response
     monkeypatch.setattr('hireme.browser_identity.workday_profile_response',self_read)
     playwright=SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=lambda *args,**kwargs:context))
-    monkeypatch.setattr('playwright.sync_api.sync_playwright',lambda:nullcontext(playwright))
+    monkeypatch.setattr('patchright.sync_api.sync_playwright',lambda:nullcontext(playwright))
     monkeypatch.setattr('hireme.browser_login.public_host',lambda host:True)
     class InlineThread:
         def __init__(self,target,**kwargs):self.target=target
@@ -248,7 +248,7 @@ def test_session_cache_is_excluded_from_portable_backup_and_explicit_logout_remo
 
 @pytest.mark.parametrize('csrf_site', ['Lax', 'Strict'])
 def test_guarded_real_chromium_session_cookie_survives_only_verified_private_restore(store, csrf_site):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     origin = 'https://' + NVIDIA
     html = "<html lang='en-US'><script>window.workday={tenant:'nvidia',siteId:'NVIDIAExternalCareerSite',token:'synthetic-fresh-csrf'}</script></html>"
     reads = []

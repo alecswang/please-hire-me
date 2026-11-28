@@ -37,7 +37,7 @@ def _pdf_text(data,kind='resume'):
         if length>100000:raise ValueError('PDF text exceeds 100,000 characters')
         parts.append(part)
     text='\n'.join(parts)
-    if kind=='resume' and not text.strip():raise ValueError('Resume needs selectable text; supply an accessible text PDF')
+    if kind in {'resume','research_resume'} and not text.strip():raise ValueError('Resume needs selectable text; supply an accessible text PDF')
     return text
 
 
@@ -93,7 +93,7 @@ def _store_imported_pdf(path,data):
 
 
 def import_resume(store,path:Path,kind='resume'):
-    if kind not in ('resume','transcript'):raise ValueError('Unsupported document kind')
+    if kind not in ('resume','research_resume','transcript'):raise ValueError('Unsupported document kind')
     data=_read_pdf_bytes(path)
     text=_pdf_text(data,kind)
     h=hashlib.sha256(data).hexdigest()
@@ -136,7 +136,13 @@ def import_resume(store,path:Path,kind='resume'):
         dest=private_dir(store.root/'documents')/(h+'.pdf')
         repaired=_store_imported_pdf(dest,data)
         previous=store.db.execute('SELECT hash FROM documents WHERE kind=?',(kind,)).fetchone()
-        if previous and previous['hash']!=h:
+        if kind=='research_resume' and store.settings()['tailored_resumes'] and (not previous or previous['hash']!=h):
+            from .tailored_resumes import uses_research_reference
+            drafts=store.db.execute("""SELECT j.id,j.title FROM applications a JOIN jobs j ON j.id=a.job_id
+                WHERE a.state='prepared'""").fetchall()
+            removed=store.discard_prepared(row['id'] for row in drafts if uses_research_reference(row['title']))
+            if removed:store.event('research_resume_changed',kind,{'drafts_removed':removed})
+        elif previous and previous['hash']!=h:
             from .document_controls import invalidate_document_drafts
             invalidate_document_drafts(store,kind)
         store.db.execute('INSERT INTO documents VALUES(?,?,?) ON CONFLICT(kind) DO UPDATE SET hash=excluded.hash,filename=excluded.filename',(kind,h,dest.name))

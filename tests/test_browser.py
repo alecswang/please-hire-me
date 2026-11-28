@@ -505,7 +505,7 @@ def test_hidden_recaptcha_frame_does_not_prevent_submission(store,ats,style):
 
 
 def test_receipt_rendering_cannot_leave_a_stale_captcha_visibility_read(store,ats,monkeypatch):
-    from playwright.sync_api import Locator
+    from patchright.sync_api import Locator
     visible=Locator.is_visible
     # Force the CI interleaving: the form disappears after a visibility read,
     # before a later locator call could inspect the old frame's opacity.
@@ -1327,7 +1327,7 @@ def test_outcome_screenshot_failure_does_not_lose_confirmation(store,ats,monkeyp
 
 @pytest.mark.parametrize('error,reason', [('net::ERR_CONNECTION_RESET','navigation_failed'),('net::ERR_HTTP_RESPONSE_CODE_FAILURE','posting_navigation_review'),('net::ERR_CERT_DATE_INVALID','posting_navigation_review')])
 def test_initial_navigation_retries_only_known_transient_failures(store,ats,monkeypatch,error,reason):
-    from playwright.sync_api import Error
+    from patchright.sync_api import Error
     with Browser(store,test_url=ats[0]) as browser:
         def failed(*args,**kwargs):raise Error(error)
         monkeypatch.setattr(browser.page,'goto',failed)
@@ -1589,7 +1589,7 @@ def test_ashby_texting_draft_save_is_suppressed_without_granting_submission(stor
 
 
 def test_initial_render_timeout_gets_bounded_read_retry_without_any_write(store,ats,monkeypatch):
-    from playwright.sync_api import TimeoutError
+    from patchright.sync_api import TimeoutError
     job=local_job(store,ats)
     def fail_ready(self):raise TimeoutError('Synthetic render timeout')
     monkeypatch.setattr(Browser,'_wait_ready',fail_ready)
@@ -1791,3 +1791,11 @@ def test_custom_greenhouse_receipt_confirms_completed_application_and_review():
     assert not submission_receipt(completed)
     assert not submission_receipt(review)
     assert not submission_receipt(receipt+' Your application was not submitted.')
+
+
+def test_greenhouse_receipt_can_acknowledge_that_the_employer_now_has_the_application():
+    receipt='We’re thrilled that you’d like to join us here. We now have your application and will review it.'
+    assert submission_receipt(receipt,'Name\nEmail\nSubmit application')
+    assert not submission_receipt(receipt,receipt)
+    assert not submission_receipt('We now have your application form.')
+    assert not submission_receipt(receipt+' Please complete your application.')

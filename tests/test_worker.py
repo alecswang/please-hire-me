@@ -5,6 +5,25 @@ from hireme.worker import cycle
 from hireme.util import Blocked,digest
 
 
+def test_broad_screening_window_prioritizes_new_jobs_and_rotates_holds(store, job):
+    from hireme.worker import _application_ids
+
+    with store.transaction():
+        for number in range(12):
+            jid=f'job-{number:02d}'
+            store.upsert_job({**job,'id':jid,'url':job['url']+str(number)})
+            if number < 8:
+                store.db.execute("UPDATE jobs SET status='blocked' WHERE id=?",(jid,))
+    query="SELECT id,url,status FROM jobs WHERE id LIKE 'job-%'"
+    first,excluded,deferred,cursor=_application_ids(store,query,(),[],budget=4)
+    assert (len(first),excluded,deferred)==(4,0,8)
+    assert all(jid >= 'job-08' for jid in first[:3])
+    assert cursor==first[3]=='job-00'
+    store.event('screening_backlog_cursor','worker',{'job_id':cursor})
+    second,_,_,cursor=_application_ids(store,query,(),[],budget=4)
+    assert second[:3]==first[:3] and cursor==second[3]=='job-01'
+
+
 def test_cycle_budget_is_code_not_prompt(store,job,package):
     for i in range(15):
         j={**job,'id':digest(i),'url':job['url']+str(i),'company':'Company '+str(i)};store.upsert_job(j)
@@ -30,6 +49,139 @@ def test_unknown_outcome_distinct_from_blocked(store,job,package):
             aid=self.s.prepare(j,package);self.s.begin_submit(aid);self.s.finish(aid,'unknown');raise Blocked('submission_unknown')
     cycle(store,Path('.'),discover=False,browser_factory=FakeBrowser)
     assert store.db.execute('SELECT status FROM jobs').fetchone()[0]=='unknown'
+
+
+def test_transport_quarantine_preserves_other_ats_and_persists(store, job, package):
+    from hireme.application_evidence import quarantined_ats
+
+    store.update_settings({'stop_on_uncertain_outcome':True,'uncertain_stop_scope':'ats'})
+    postings=[
+        {**job,'id':'uncertain','company':'First Ashby employer','host':'jobs.ashbyhq.com',
+         'url':'https://jobs.ashbyhq.com/first/11111111-1111-4111-8111-111111111111'},
+        {**job,'id':'held','company':'Second Ashby employer','host':'jobs.ashbyhq.com',
+         'url':'https://jobs.ashbyhq.com/second/22222222-2222-4222-8222-222222222222'},
+        {**job,'id':'other','company':'Greenhouse employer','host':'job-boards.greenhouse.io',
+         'url':'https://job-boards.greenhouse.io/example/jobs/123456'},
+    ]
+    for index,posting in enumerate(postings):
+        store.upsert_job(posting)
+        store.db.execute('UPDATE jobs SET score=? WHERE id=?',(100-index,posting['id']))
+    requested={posting['id'] for posting in postings}
+    visited=[]
+
+    class Browser:
+        def __init__(self, s):self.store=s
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def apply(self, posting, live=True):
+            visited.append(posting['id'])
+            aid=self.store.prepare(posting,{**package,'job_id':posting['id'],'url':posting['url']})
+            self.store.begin_submit(aid)
+            if posting['id']=='uncertain':
+                self.store.finish(aid,'unknown')
+                raise Blocked('submission_unknown')
+            self.store.finish(aid,'confirmed')
+            return 'confirmed'
+
+    completed=cycle(store,Path('.'),discover=False,browser_factory=Browser,job_ids=requested)
+    assert completed['confirmed']==1 and visited==['uncertain','other']
+    assert completed['screening_skips']['ats_verification_pending']==1
+    assert store.settings()['live_enabled'] and quarantined_ats(store)=={'ashby'}
+    following=cycle(store,Path('.'),discover=False,browser_factory=Browser,job_ids={'held'})
+    assert following['attempts']==0 and following['screening_skips']['ats_verification_pending']==1
+
+
+def _ashby_postings(store, job, count, *, greenhouse=0):
+    postings=[]
+    for index in range(count+greenhouse):
+        if index<count:
+            posting={**job,'id':f'ashby{index}','company':f'Ashby employer {index}','host':'jobs.ashbyhq.com',
+                     'url':f'https://jobs.ashbyhq.com/employer{index}/{index:08d}-1111-4111-8111-111111111111'}
+        else:
+            posting={**job,'id':f'gh{index}','company':f'Greenhouse employer {index}','host':'job-boards.greenhouse.io',
+                     'url':f'https://job-boards.greenhouse.io/employer{index}/jobs/{100000+index}'}
+        store.upsert_job(posting)
+        store.db.execute('UPDATE jobs SET score=? WHERE id=?',(100-index,posting['id']))
+        postings.append(posting)
+    return postings
+
+
+def _outcome_browser(package, uncertain, visited):
+    class Browser:
+        def __init__(self, s):self.store=s
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def apply(self, posting, live=True):
+            visited.append(posting['id'])
+            aid=self.store.prepare(posting,{**package,'job_id':posting['id'],'url':posting['url']})
+            self.store.begin_submit(aid)
+            if posting['id'] in uncertain:
+                self.store.finish(aid,'unknown')
+                raise Blocked('submission_unknown')
+            self.store.finish(aid,'confirmed')
+            return 'confirmed'
+    return Browser
+
+
+def test_posting_scope_is_default_and_holds_only_the_uncertain_posting(store, job, package):
+    store.update_settings({'stop_on_uncertain_outcome':True})
+    assert store.settings()['uncertain_stop_scope']=='posting'
+    postings=_ashby_postings(store,job,3)
+    visited=[]
+    completed=cycle(store,Path('.'),discover=False,browser_factory=_outcome_browser(package,{'ashby0'},visited),
+                    job_ids={p['id'] for p in postings})
+    assert visited==['ashby0','ashby1','ashby2'] and completed['confirmed']==2
+    assert store.settings()['live_enabled']
+    held=store.db.execute("SELECT subject FROM events WHERE kind='uncertain_posting_held'").fetchall()
+    assert len(held)==1
+    assert not store.db.execute("SELECT 1 FROM events WHERE kind IN ('restricted_worker_stopped','ats_application_quarantined')").fetchone()
+    # The uncertain posting is never retried by a later cycle.
+    again=[]
+    cycle(store,Path('.'),discover=False,browser_factory=_outcome_browser(package,set(),again),job_ids={'ashby0'})
+    assert again==[]
+
+
+def test_posting_scope_pauses_one_ats_for_the_cycle_after_consecutive_uncertainty(store, job, package):
+    from hireme.worker import UNCERTAIN_STREAK_LIMIT
+    store.update_settings({'stop_on_uncertain_outcome':True,'max_attempts_per_cycle':10,
+                           'target_per_cycle':10,'max_per_cycle':10})
+    postings=_ashby_postings(store,job,UNCERTAIN_STREAK_LIMIT+1,greenhouse=1)
+    uncertain={f'ashby{i}' for i in range(UNCERTAIN_STREAK_LIMIT+1)}
+    visited=[]
+    completed=cycle(store,Path('.'),discover=False,browser_factory=_outcome_browser(package,uncertain,visited),
+                    job_ids={p['id'] for p in postings})
+    assert visited==[f'ashby{i}' for i in range(UNCERTAIN_STREAK_LIMIT)]+[f'gh{UNCERTAIN_STREAK_LIMIT+1}']
+    assert completed['confirmed']==1 and store.settings()['live_enabled']
+    assert store.db.execute("SELECT count(*) FROM events WHERE kind='ats_cycle_paused' AND subject='ashby'").fetchone()[0]==1
+    # The pause is cycle-local: the next cycle reaches the remaining Ashby posting.
+    following=[]
+    cycle(store,Path('.'),discover=False,browser_factory=_outcome_browser(package,set(),following),
+          job_ids={f'ashby{UNCERTAIN_STREAK_LIMIT}'})
+    assert following==[f'ashby{UNCERTAIN_STREAK_LIMIT}']
+
+
+def test_confirmation_resets_the_uncertain_streak(store, job, package):
+    from hireme.worker import UNCERTAIN_STREAK_LIMIT
+    store.update_settings({'stop_on_uncertain_outcome':True,'max_attempts_per_cycle':10,
+                           'target_per_cycle':10,'max_per_cycle':10})
+    total=2*UNCERTAIN_STREAK_LIMIT
+    postings=_ashby_postings(store,job,total)
+    # Alternate confirmed postings break every run of uncertainty.
+    uncertain={f'ashby{i}' for i in range(total) if i%UNCERTAIN_STREAK_LIMIT}
+    visited=[]
+    cycle(store,Path('.'),discover=False,browser_factory=_outcome_browser(package,uncertain,visited),
+          job_ids={p['id'] for p in postings})
+    assert len(visited)==total
+    assert not store.db.execute("SELECT 1 FROM events WHERE kind='ats_cycle_paused'").fetchone()
+
+
+def test_worker_scope_setting_is_stored_and_posting_default_is_omitted(store):
+    import json
+    store.update_settings({'uncertain_stop_scope':'worker'})
+    assert json.loads(store.db.execute('SELECT value FROM settings_extension').fetchone()[0])['uncertain_stop_scope']=='worker'
+    store.update_settings({'uncertain_stop_scope':'posting'})
+    assert 'uncertain_stop_scope' not in json.loads(store.db.execute('SELECT value FROM settings_extension').fetchone()[0])
+    assert store.settings()['uncertain_stop_scope']=='posting'
 
 
 def test_pause_during_application_stops_cycle_and_retains_count(store,job,package):
@@ -97,6 +249,68 @@ def test_preparation_can_start_paused_without_enabling_submissions(store, job, p
     row = store.db.execute('SELECT * FROM runs').fetchone()
     assert row['submitted'] == 0 and json.loads(row['detail'])['mode'] == 'prepare'
     assert store.db.execute('SELECT state FROM applications').fetchone()[0] == 'prepared'
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_preparation_prioritizes_new_postings_in_the_unattended_queue(store, job, package, explicit):
+    alias = {**job, 'id': digest('prepared-alias'), 'url': job['url'] + '/apply'}
+    fresh = {**job, 'id': digest('unprepared-posting'), 'url': job['url'] + '-fresh',
+             'company': 'Second company', 'description': 'Build Python software and test new application features.'}
+    for posting in (alias, fresh):
+        store.upsert_job(posting)
+    store.prepare(job, package)
+    visited = []
+
+    class RecordingBrowser:
+        def __init__(self, current_store):
+            self.store = current_store
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def apply(self, posting, live):
+            assert not live
+            visited.append(posting['id'])
+            self.store.prepare(posting, {**package, 'job_id': posting['id'], 'url': posting['url']})
+            return 'prepared'
+
+    result = cycle(store, Path('.'), discover=False, live=False, limit=1, browser_factory=RecordingBrowser,
+                   job_ids={alias['id']} if explicit else None)
+
+    assert visited == [alias['id'] if explicit else fresh['id']]
+    assert result['prepared'] == 1 and result['confirmed'] == 0
+
+
+def test_worker_groups_greenhouse_posts_by_verified_internal_job_id(store, job):
+    store.decide_job(job['id'], 'skipped')
+    for board, posting_id, internal_id in [('primary', 80001, 1000), ('mirror', 80002, 1000), ('primary', 80003, 2000)]:
+        url = f'https://job-boards.greenhouse.io/{board}/jobs/{posting_id}'
+        store.upsert_job({**job, 'id': digest(url), 'url': url, 'host': 'job-boards.greenhouse.io',
+                          '_greenhouse_internal_job_id': internal_id})
+    visited = []
+
+    class RecordingBrowser:
+        def __init__(self, _store):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def apply(self, posting, live):
+            assert not live
+            visited.append(posting['_greenhouse_internal_job_id'])
+            return 'prepared'
+
+    result = cycle(store, Path('.'), discover=False, live=False, limit=3, browser_factory=RecordingBrowser)
+
+    assert sorted(visited) == [1000, 2000]
+    assert result['screening_skips']['duplicate_listing'] == 1
 
 
 @pytest.mark.parametrize('limit', [1, 2])

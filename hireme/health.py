@@ -13,7 +13,7 @@ import urllib.request
 
 from .config import read_settings
 from .storage import capacity
-from .util import atomic_json, now
+from .util import Blocked, atomic_json, now
 
 
 def _age(value, clock):
@@ -68,9 +68,14 @@ def check_health(root, *, services=True, verify_login=True, clock=None, dashboar
             elif power['current_fault']:failures.append('pi_resource_throttled')
             elif power['undervoltage_recorded']:warnings.append('pi_undervoltage_recorded')
             elif power['throttling_recorded']:warnings.append('pi_throttling_recorded')
-        run=db.execute('SELECT started,finished,status,submitted FROM runs ORDER BY started DESC LIMIT 1').fetchone()
-        result['latest_run']=dict(run) if run else None
+        run=db.execute('SELECT started,finished,status,submitted,detail FROM runs ORDER BY started DESC LIMIT 1').fetchone()
+        result['latest_run']={key:run[key] for key in ('started','finished','status','submitted')} if run else None
         if run:
+            try:progress=json.loads(run['detail'])
+            except (TypeError,ValueError):progress={}
+            if isinstance(progress,dict):
+                for key in ('mode','phase','phase_started','phase_seconds','screening_deferred'):
+                    if key in progress:result['latest_run'][key]=progress[key]
             age=_age(run['finished'] or run['started'],clock)
             if age is None:failures.append('run_timestamp_invalid')
             elif run['status']=='running' and age>settings['cycle_timeout_seconds']+300:failures.append('worker_stalled')
@@ -90,6 +95,12 @@ def check_health(root, *, services=True, verify_login=True, clock=None, dashboar
         from .release_check import _integrations, _scheduler
         facts=lambda:{row['key']:dict(row) for row in db.execute('SELECT * FROM facts WHERE confirmed=1')}
         view=SimpleNamespace(root=root,db=db,settings=lambda:settings,facts=facts)
+        from .rollout import check as check_rollout
+        result['rollout']={'stage':settings['rollout_stage'],'current':True}
+        try:check_rollout(view,live=False,job_ids=())
+        except Blocked as error:
+            result['rollout'].update(current=False,reason=error.reason)
+            (failures if settings['live_enabled'] else warnings).append(error.reason)
         result['integrations']=_integrations(view,settings)
         if not result['integrations']['ready']:failures.append('integration_configuration_incomplete')
         if verify_login and settings['provider'].endswith('-cli'):

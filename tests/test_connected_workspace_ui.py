@@ -24,7 +24,7 @@ def dashboard(store,job):
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_connected_workspace_drafts_focus_filters_and_disabled_capabilities(dashboard,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page(viewport={'width':width,'height':1000});errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
@@ -74,7 +74,7 @@ def test_connected_workspace_drafts_focus_filters_and_disabled_capabilities(dash
 
 
 def test_connection_and_artifact_routes_require_token_and_validate_input(dashboard):
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
     with sync_playwright() as p:
         request=p.request.new_context(base_url=dashboard)
         for path in ['/api/connections','/api/artifacts']:
@@ -98,7 +98,7 @@ def test_connection_and_artifact_routes_require_token_and_validate_input(dashboa
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_external_routing_action_preserves_context_and_disables_duplicate_requests(dashboard,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page(viewport={'width':width,'height':1000})
         requests=[]
@@ -126,7 +126,7 @@ def test_external_routing_action_preserves_context_and_disables_duplicate_reques
 @pytest.mark.parametrize('width',[320,1440])
 def test_employer_sign_in_handoff_uses_saved_job_and_deduplicates_clicks(dashboard,store,job,width):
     from hireme.job_holds import hold
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     store.block(job['id'],'browser_identity_unverified')
     hold(store,job,'browser_identity_unverified')
     with sync_playwright() as p:
@@ -151,7 +151,7 @@ def test_employer_sign_in_handoff_uses_saved_job_and_deduplicates_clicks(dashboa
 
 @pytest.mark.parametrize('width',[320,1440])
 def test_human_verification_notice_and_preferences_preserve_drafts(dashboard,width):
-    from playwright.sync_api import sync_playwright,expect
+    from patchright.sync_api import sync_playwright,expect
     phase=['challenge'];expires=time.time()+300
     with sync_playwright() as p:
         browser=p.chromium.launch();page=browser.new_page(viewport={'width':width,'height':1000});errors=[]

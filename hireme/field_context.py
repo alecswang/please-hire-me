@@ -7,9 +7,135 @@ from decimal import Decimal,InvalidOperation
 from .util import Blocked, digest, now
 from .answer_context import GENERIC_WORK_COUNTRY, selected_employment_country
 
-MAPPING_VERSION = 26
-ADAPTER_VERSION = 55
+MAPPING_VERSION = 27
+ADAPTER_VERSION = 59
 CAPTCHA_DETECTION_VERSION = 4
+OFFICE_COMMUTE = re.compile(r'\bcommut(?:able|ing) distance (?:to|of|from)\b', re.I)
+FLEXIBLE_START_CHOICES = re.compile(
+    r'^what would be your preferred start date\?\s*please select one of the two options below\s*'
+    r'\(or both, if you[’\']re available for either\)\.?[ *✱]*$',re.I)
+SENSITIVE_IDENTITY = re.compile(r'(?:transgender|LGBTQ(?:IA)?\+?) identity[? *✱]*', re.I)
+DESIRED_TOTAL_COMPENSATION = re.compile(
+    r'(?:what is your )?(?:desired|expected) total compensation(?: range)?[? *✱:]*', re.I)
+APPLICANT_VIDEO_LINK = re.compile(
+    r'\b(?:YouTube|Vimeo|Loom)\s+(?:link|URL)\b|'
+    r'\b(?:link|URL)\s+(?:to|for)\s+your\s+(?:application|introduction|project|work.sample)\s+video\b',
+    re.I,
+)
+EMPLOYEE_REFERRAL_FOLLOWUP = re.compile(
+    r'^\s*if ["“]employee referral["”]\s+was selected for\s+'
+    r'["“](?P<source>how did you hear about (?:this job|this role|us)\?)["”]\s+'
+    r'please type the full name of the referring employee\.\s+if not,? please type in ["“]n/a["”]\.?[ *✱]*$',
+    re.I,
+)
+
+def requires_application_approval(field):
+    if field.get('application_agreement_job'):
+        return True
+    label = field['label']
+    # The dedicated Ashby transport checks the exact SMS wording, official
+    # policy links, and wire value before any write. It uses the confirmed SMS
+    # preference and never asks a model to grant consent.
+    if (field.get('ashby_texting_consent')=='sms' and field.get('type')=='radio'
+            and label=='Consent to receiving text messages'
+            and field.get('ref',{}).get('name') in {'communicationConsent','smsConsent'}):
+        return False
+    options = (value for value in (field.get('options') or []) if isinstance(value,str))
+    links = (link.get('text','') for link in (field.get('help_links') or []) if isinstance(link,dict))
+    declaration = ' '.join((label, field.get('help_text') or '', *options, *links))
+    return bool(
+        re.search(r'\b(?:acknowledge|confirm|agree)\b.{0,65}\bfollowing (?:statements|terms)\b', label, re.I)
+        or re.search(r'\b(?:binding arbitration|privacy[ -](?:policy|notice|statement)|(?:application|applicant) (?:terms|agreement)|terms (?:and conditions|& conditions|of (?:use|service))|conditions of employment|'
+                     r'information.{0,100}\b(?:true and correct|true and accurate|complete and accurate))\b', declaration, re.I)
+        and re.search(r'\b(?:consent|accept|acknowledg\w*|certif\w*|agree|confirm|attest)\b', declaration, re.I)
+    )
+
+
+def availability_conflict(field, job):
+    question = ' '.join((field['label'], field.get('help_text') or ''))
+    if not re.search(r'\b(?:availab\w*|able to|relocat\w*|must be (?:in|onsite)|work (?:in|during)|start|commit)\b', question, re.I):
+        return False
+    season = r'\b(?:summer|spring|fall|autumn|winter)\s+(20\d{2})\b'
+    question_years = set(re.findall(season, question, re.I))
+    if not question_years:
+        return False
+    posting_years = set(re.findall(season, job.get('title', ''), re.I))
+    if not posting_years:
+        from .policy import _summer_2027
+        if _summer_2027(job):
+            posting_years = {'2027'}
+    return bool(posting_years and question_years.isdisjoint(posting_years))
+
+
+def protected_from_model(field):
+    label=field['label']
+    if (OFFICE_COMMUTE.search(label) or SENSITIVE_IDENTITY.fullmatch(label.strip())
+            or DESIRED_TOTAL_COMPENSATION.fullmatch(label.strip())
+            or FLEXIBLE_START_CHOICES.fullmatch(label.strip()) or APPLICANT_VIDEO_LINK.search(label)):
+        return True
+    from .compensation import disclosed_hourly_rate
+    if disclosed_hourly_rate(label) is not None:return True
+    return bool(EMPLOYEE_REFERRAL_FOLLOWUP.match(label)) or requires_application_approval(field) or bool(re.search(
+        r'\b(?:consent|certif\w*|attest\w*|acknowledg\w*|arbitrat\w*|visa|citizenship|'
+        r'sponsor\w*|work authoriz\w*|authoriz\w* to work|hispanic|latino|ethnic\w*|race|gender|pronouns?|veteran|'
+        r'disabil\w*|criminal|security clearance|debar\w*|excluded by (?:the )?OIG|'
+        r'immediate family|family members?|relatives?|friends?|conflicts? of interest|dates indicated above|'
+        r'government procurement|state[- ]owned enterprise|auditor independence|former employee\s*/\s*contractor|'
+        r'restrictive covenants?|non[- ]?compete|non[- ]?solicitation|employed by.{0,70}(?:customer|partner)|'
+        r'availability for a winter/spring internship)\b', label, re.I)) or bool(
+        re.search(r'\b(?:work(?:ed|ing)?|experience)\b.{0,60}\bdirectly with (?:customers|clients)\b|'
+                  r'\bexperience\b.{0,60}\bbusiness development\b',label,re.I)) or bool(
+        re.search(r'^\s*do you (?:genuinely )?enjoy\b|\bis this the type of work you actively want to do\?'
+                  r'|^\s*are you applying (?:for|to) more than one internship\b'
+                  r'|\bhow soon (?:would|could) you (?:be able to )?start\b'
+                  r'|\bhow many (?:hours|hrs) (?:per|a) week (?:can|could|would|will) you (?:be available to )?work\b',
+                  label,re.I)) or bool(
+        re.fullmatch(r'How did you hear about us\?[ *✱]*',label.strip(),re.I)) or bool(
+        re.search(r'\b(?:\d+|one|two|three|four|five)\s+(?:days?|hours?)\b',label,re.I)
+        and re.search(r'\b(?:on.?site|in.?office|in.?person|per week|each week)\b',label,re.I)) or bool(
+        re.search(r'\b(?:have you|did you|were you)\b.{0,80}\b(?:work(?:ed)?|employed)\b',label,re.I)
+        and re.search(r'\b(?:in the past|previously|ever|contract(?:or|ing))\b',label,re.I))
+
+
+# Protected questions the page planner still never answers: no confirmed fact
+# can ground them, or answering would attest that a person (not this agent)
+# completed the application.
+NEVER_MODEL = re.compile(
+    r'\b(?:criminal|convict\w*|felon\w*|debar\w*|excluded by (?:the )?OIG|government officials?|bribery|'
+    r'personally (?:completed|prepared|written|filled)|not (?:been )?(?:filled out|completed|written)[^.]{0,80}\b(?:AI|automat\w*|bots?|tools?|others?|third part\w*)|'
+    r'(?:AI|automat\w*|bots?)[^.]{0,40}\b(?:did not|didn.t|was not|were not) used)\b', re.I)
+# Standing applicant approvals that can ground an acceptance control.
+AGREEMENT_FACTS = frozenset({'accept_employer_application_terms', 'standard_application_acknowledgment',
+                             'recording', 'recruitment_data_consent'})
+GROUNDING_PREFIXES = ('fact:', 'history:')
+
+
+def model_derivable(field):
+    """Protected questions the page planner may answer from confirmed sources.
+
+    The applicant authorized derivations from confirmed facts and history and
+    standing acceptance of routine application terms. Such an answer must cite
+    only `fact:`/`history:` sources (never resume or sample prose), and an
+    acceptance control must cite a standing approval fact; page_answers enforces
+    both before anything is cached.
+    """
+    if not protected_from_model(field):return False
+    text=' '.join((field['label'],field.get('help_text') or ''))
+    if APPLICANT_VIDEO_LINK.search(field['label']) or NEVER_MODEL.search(text):return False
+    # Pay answers come only from the confirmed salary fact, deterministically.
+    from .compensation import disclosed_hourly_rate
+    return not (DESIRED_TOTAL_COMPENSATION.fullmatch(field['label'].strip())
+                or disclosed_hourly_rate(field['label']) is not None)
+
+
+def grounded_parts(field, parts):
+    """True when cited parts satisfy the protected-question grounding rule."""
+    if not parts or any(not (part.get('fact_key') or part.get('history_source_id')) for part in parts):
+        return False
+    if requires_application_approval(field):
+        return bool({part.get('fact_key') for part in parts} & AGREEMENT_FACTS)
+    return True
+
 
 def field_context(host, field, context=None):
     context = context or {}
@@ -28,9 +154,12 @@ def field_context(host, field, context=None):
     native_name=field.get('ref',{}).get('name','')
     lever_card=ats(host)=='Lever' and re.fullmatch(
         r'cards\[[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]\[field[0-9]+\]',native_name,re.I)
+    agreement = (field.get('application_agreement_job') or context.get('id')) if requires_application_approval(field) else None
     return {'version': MAPPING_VERSION, 'ats': ats(host), 'scope': host,
             'employer': context.get('company', ''),
-            **({'application_agreement_job':field['application_agreement_job']} if field.get('application_agreement_job') else {}),
+            **({'application_agreement_job':agreement} if agreement else {}),
+            **({'workday_source_job':context.get('id'), 'workday_source_group':field['workday_source_group']}
+               if 'workday_source_group' in field else {}),
             'role': context.get('title',''), 'job_location': context.get('location',''), 'section': field.get('section', ''),
             **({'lever_card_field':native_name} if lever_card else {}),
             **({'section_entry':field['section_entry']} if 'section_entry' in field else {}),
@@ -142,7 +271,7 @@ def present(key, value, field):
 
 
 def validate_numeric(value,field):
-    if field.get('type')!='number':return
+    if field.get('type')!='number' and field.get('workday_numeric') is not True:return
     if not re.fullmatch(r'-?\d+(?:\.\d+)?',value):raise Blocked('numeric_answer_needed',field['label'])
     try:
         number=Decimal(value)

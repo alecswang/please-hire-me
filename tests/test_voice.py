@@ -135,7 +135,7 @@ def test_unsupported_claims_are_still_rejected_after_a_voice_pass():
 
 
 def test_voice_api_and_dashboard_save_preferences_and_show_the_profile(store, history_server):
-    from playwright.sync_api import expect, sync_playwright
+    from patchright.sync_api import expect, sync_playwright
     approve(store)
     status, described = request(history_server, '/api/voice')
     assert status == 200 and described['sample_count'] == 1

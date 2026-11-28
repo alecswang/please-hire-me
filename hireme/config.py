@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
+from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULTS = {
@@ -16,6 +18,7 @@ DEFAULTS = {
     "uncertain_application_scope": "company",
     "rollout_stage": "manual",
     "stop_on_uncertain_outcome": False,
+    "uncertain_stop_scope": "posting",
     "deployment": "local",
     "max_attempts_per_cycle": 10,
     "max_model_requests_per_cycle": 40,
@@ -44,9 +47,9 @@ DEFAULTS = {
     "company_cooldown_days": 0,
     "live_enabled": False,
     "onboarding_complete": False,
-    "browser_channel": "chromium",
+    "browser_channel": "chrome",
     "headless": False,
-    "human_verification_wait_seconds": 0,
+    "human_verification_wait_seconds": 300,
     "human_verification_handoff": False,
     "discovery_workers": 6,
     "summer_2027_locations": ["United States", "Remote (US)"],
@@ -80,6 +83,7 @@ def validate_settings(changes: dict, current: dict | None = None) -> dict:
     validate_style(s['resume_style'])
     if s['rollout_stage'] not in ('manual','dry_run','controlled','restricted'):raise ValueError('Invalid rollout stage')
     if type(s['stop_on_uncertain_outcome']) is not bool:raise ValueError('Invalid uncertainty stop setting')
+    if s['uncertain_stop_scope'] not in ('posting','ats','worker'):raise ValueError('Invalid uncertainty stop scope')
     if s['uncertain_application_scope'] not in ('posting','company'):
         raise ValueError('Uncertain applications must hold their posting or company')
     if (not isinstance(s['allowed_application_ats'],list) or len(s['allowed_application_ats'])>6
@@ -150,17 +154,31 @@ def validate_settings(changes: dict, current: dict | None = None) -> dict:
     return s
 
 
+@lru_cache(maxsize=4)
+def _validated_settings(saved_json, extension_json):
+    saved = json.loads(saved_json)
+    if extension_json is not None:
+        saved.update(json.loads(extension_json))
+    if saved.get('headless'):
+        # Profiles predating manual waits may only have the background setting.
+        saved.setdefault('human_verification_wait_seconds',0)
+    return validate_settings(saved)
+
+
 def read_settings(db):
     """Read the complete configuration without initialization or expiry writes."""
-    row = db.execute('SELECT value FROM config WHERE id=1').fetchone()
+    try:
+        row = db.execute('''SELECT config.value, settings_extension.value FROM config
+            LEFT JOIN settings_extension ON settings_extension.id=config.id WHERE config.id=1''').fetchone()
+    except sqlite3.OperationalError as error:
+        if str(error) != 'no such table: settings_extension':
+            raise
+        row = db.execute('SELECT value, NULL FROM config WHERE id=1').fetchone()
     if not row:
         raise ValueError('settings_unavailable')
-    saved = json.loads(row[0])
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings_extension'").fetchone():
-        extension = db.execute('SELECT value FROM settings_extension WHERE id=1').fetchone()
-        if extension:
-            saved.update(json.loads(extension[0]))
-    return validate_settings(saved)
+    # Read both current rows together. Reuse validation only for identical bytes
+    # and give each caller independent copies of lists and dictionaries.
+    return copy.deepcopy(_validated_settings(row[0], row[1]))
 
 
 # No citizenship, authorization, GPA, experience or preference defaults.
@@ -194,6 +212,14 @@ FACTS = {
     "sms": "Consent to SMS (Yes / No)", "native_name": "Legal name in native script",
     "worked_outside_resume": "Worked for employers not on resume (Yes / No)",
     "contacts_outside_resume": "Know people at employers not on resume (Yes / No)",
+    "standard_application_acknowledgment": "Accept standard recruiting privacy and application accuracy acknowledgments (Yes / No)",
+    "accept_employer_application_terms": "Automatically accept employer application terms on my behalf (Yes / No)",
+    "customer_or_business_development_experience": "Have worked directly with customers or in business development (Yes / No)",
+    "employment_restrictions": "Subject to an agreement that restricts accepting employment (Yes / No)",
+    "current_employer_without_customer_relationships": "Name of current employer with no customer relationships to prospective employers",
+    "employer_relationship_disclosures": "Customer or partner disclosures (current employer | hiring company | Yes or No)",
+    "advertised_work_schedule": "Accept advertised onsite schedules for compatible jobs (Yes / No)",
+    "advertised_internship_dates": "Use verified internship dates when a form repeats an expired cohort (Yes / No)",
     "summer_2027_relocate": "Willing to relocate for summer 2027 (Yes / No)",
     "summer_2027_available": "Available for a Summer 2027 internship starting May/June (Yes / No)",
     "outside_business_activity": "Currently provide services to another business or organization (Yes / No)",
@@ -221,6 +247,8 @@ BOOLEANS = {"work_authorized_us", "needs_sponsorship", "us_person", "unrestricte
 BOOLEANS |= {'over_18','nights_weekends','robots_experience','humanoids_experience','decline_unanswered_demographics'}
 BOOLEANS |= {'finra_registered','securities_licenses'}
 BOOLEANS |= {'active_top_secret'}
+BOOLEANS |= {'standard_application_acknowledgment','advertised_work_schedule','advertised_internship_dates'}
+BOOLEANS |= {'accept_employer_application_terms','customer_or_business_development_experience','employment_restrictions'}
 
 
 def validate_fact(key: str, value: str) -> str:
@@ -232,6 +260,15 @@ def validate_fact(key: str, value: str) -> str:
         raise ValueError("Replace placeholder values")
     if key in BOOLEANS and value not in ("Yes", "No"):
         raise ValueError("Answer exactly Yes or No")
+    if key=='employer_relationship_disclosures':
+        pairs=set()
+        for line in value.splitlines():
+            columns=[part.strip() for part in line.split('|')]
+            if len(columns)!=3 or not all(columns) or columns[2] not in {'Yes','No'}:
+                raise ValueError('Use one current employer | hiring company | Yes or No entry per line')
+            pair=tuple(part.casefold() for part in columns[:2])
+            if pair in pairs:raise ValueError('Enter one disclosure per employer pair')
+            pairs.add(pair)
     if key=='phone_type' and value not in ('Mobile','Landline'):
         raise ValueError('Answer exactly Mobile or Landline')
     if key=='high_school_graduation_year' and not re.fullmatch(r'(?:19|20)\d{2}',value):

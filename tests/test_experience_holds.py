@@ -11,6 +11,7 @@ from hireme.util import Blocked
     'We are two to three years ahead of everyone else in government approvals.',
     'Our company is three to four years ahead of competitors in product capabilities.',
     'We are two to five years ahead of the competition.',
+    'Blueprint is SOC 2 Type 2 certified (six years running) and HIPAA/PHIPA compliant.',
 ])
 def test_competitive_company_timeline_is_not_an_applicant_requirement(store, job, claim):
     candidate = {**job, 'description': job['description'] + ' ' + claim}
@@ -24,6 +25,7 @@ def test_competitive_company_timeline_is_not_an_applicant_requirement(store, job
     'We have three years of experience building our platform.',
     'Our company is two to three years ahead of industry benchmarks.',
     'We are two to three years ahead of everyone else and require 3 years of work experience.',
+    'We are SOC 2 Type 2 certified (six years running). Applicants must have three years of relevant experience.',
 ])
 def test_experience_requirements_and_unreviewed_timelines_remain_blocked(store, job, claim):
     candidate = {**job, 'description': job['description'] + ' ' + claim}

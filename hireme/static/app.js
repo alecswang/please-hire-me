@@ -1927,6 +1927,7 @@ function table(jobs, parent, filtered = false) {
         ? ledgerState?.applications || state.applications
         : state.applications
     ).find((x) => x.job_id === job.id);
+    const linkedHistory = ["already_applied_alias", "ashby_draft_uncertain"].includes(job.hold?.reason);
     if (app) {
       const detail = el("details");
       detail.dataset.evidenceId = app.id;
@@ -1944,7 +1945,7 @@ function table(jobs, parent, filtered = false) {
       };
       detail.open = expandedEvidence.has(expansionKey);
       d.append(detail);
-    } else
+    } else if (!linkedHistory)
       d.append(
         el(
           "span",
@@ -1954,7 +1955,7 @@ function table(jobs, parent, filtered = false) {
           "subtle",
         ),
       );
-    jobActions(job, d, app);
+    if (!linkedHistory) jobActions(job, d, app);
     if (job.reason) {
       const diagnostic = el("details", undefined, "diagnostic");
       diagnostic.dataset.evidenceId = "diagnostic:" + job.id;
@@ -2734,6 +2735,8 @@ const groups = {
     "notice_period",
     "relocate",
     "onsite",
+    "advertised_work_schedule",
+    "advertised_internship_dates",
     "summer_2027_relocate",
     "worked_outside_resume",
     "contacts_outside_resume",
@@ -2747,6 +2750,12 @@ const groups = {
     "business_activity_details",
     "government_official",
     "recruitment_data_consent",
+    "standard_application_acknowledgment",
+    "accept_employer_application_terms",
+    "customer_or_business_development_experience",
+    "employment_restrictions",
+    "current_employer_without_customer_relationships",
+    "employer_relationship_disclosures",
     "demographic_data_consent",
   ],
   "Optional disclosures & consent": [
@@ -2790,6 +2799,9 @@ const factHelp = {
   veteran: "Use your most specific answer (for example, I have never served in the military). It can fill broader choices such as I am not a protected veteran.",
   disability: "Use your most specific answer, including whether you have had a disability in the past.",
   conflict_disclosures: "Answer Yes if any listed disclosure could apply. A Yes is never expanded into details; those stay with you.",
+  accept_employer_application_terms: "Allow automatic acceptance of employer application agreements when you apply.",
+  current_employer_without_customer_relationships: "Enter your current employer’s name only if you have confirmed it isn’t a customer of prospective employers.",
+  employer_relationship_disclosures: "Enter one line per employer pair in this format: Current employer | Hiring company | Yes or No.",
   hispanic_latino: "Hispanic / Latino ethnicity is separate from race. Use your chosen response; an Asian race answer does not determine it.",
   programming_proficiency: "Your own assessment: Beginner, Intermediate, Advanced or Expert. Experience does not set this rating automatically.",
   skills:
@@ -2829,11 +2841,12 @@ function renderFacts() {
           "label",
           state.fact_labels[key] + (required ? " · required" : ""),
         );
-      const input = el(key === "skills" ? "textarea" : "input");
+      const multiline = ["skills", "employer_relationship_disclosures"].includes(key);
+      const input = el(multiline ? "textarea" : "input");
       input.name = key;
       input.id = "fact-" + key;
       input.value = state.facts[key]?.value || "";
-      if (key === "skills") input.rows = 2;
+      if (multiline) input.rows = 2;
       if (required) input.required = true;
       if (yesNoFacts.has(key) || state.boolean_facts?.includes(key)) {
         input.setAttribute("list", "yes-no-values");

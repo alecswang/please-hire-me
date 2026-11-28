@@ -56,6 +56,19 @@ def test_pause_after_an_attempt_still_queues_the_batch_email(store):
     assert store.db.execute('SELECT state FROM report_outbox').fetchone()[0]=='pending'
 
 
+def test_uncertain_outcome_reports_that_automatic_submissions_paused(store):
+    store.update_settings({'gmail_reports': True, 'live_enabled': False})
+    store.db.execute(
+        "INSERT INTO runs VALUES('uncertain-stop','2026-01-01T00:00:00Z','2026-01-01T00:00:05Z','blocked',0,?)",
+        (json.dumps({'attempts': 1, 'reason': 'uncertain_outcome_stop: Automatic applications paused'}),),
+    )
+    queue_report(store, 'uncertain-stop')
+    row = store.db.execute('SELECT subject,body,state FROM report_outbox').fetchone()
+    assert row['subject'] == 'Applications paused — verify the latest submission'
+    assert 'Automatic submissions paused after an unverified outcome.' in row['body']
+    assert row['state'] == 'pending'
+
+
 def test_preparation_report_does_not_imply_live_submission(store):
     store.db.execute("INSERT INTO runs VALUES('draft-run','2026-01-01T00:00:00Z','2026-01-01T00:00:05Z','finished',0,?)",
                      (json.dumps({'mode':'prepare','attempts':1}),))
@@ -125,6 +138,30 @@ def test_report_does_not_include_other_runs_job_links(store,job):
     finished(store)
     body = store.db.execute('SELECT body FROM report_outbox').fetchone()[0]
     assert job['url'] not in body
+
+
+def test_closed_posting_does_not_request_answers_from_an_earlier_run(store, job):
+    store.ask(job['id'], job['host'], 'Current clearance', [], 'missing_fact')
+
+    class Browser:
+        def __init__(self, store):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def apply(self, job, live=True):
+            raise Blocked('expired_posting')
+
+    cycle(store, Path('.'), discover=False, browser_factory=Browser, job_ids=[job['id']])
+    body = store.db.execute('SELECT body FROM report_outbox').fetchone()[0]
+    assert 'Closed postings — no action needed' in body
+    assert 'Human interventions: 0' in body
+    assert 'Current clearance' not in body
+    assert 'Blocked — review or apply manually' not in body
 
 
 @pytest.mark.parametrize('state', ['unknown', 'awaiting_verification', 'submitting', 'confirmed', 'not_submitted'])

@@ -12,11 +12,12 @@ import hashlib
 import json
 import re
 
-from .resume_styles import display_link, link_target, render_resume, validate_style
+from .resume_styles import display_link, link_target, render_resume, style_from_reference, validate_style
 from .util import Blocked, digest, now, private_dir, safe_document, write_private_blob
 
 FORMAT_VERSION = 4
 CONTACT_KEYS = ('full_name', 'email', 'phone', 'location', 'linkedin', 'github', 'website')
+RESUME_FACT_KEYS = (*CONTACT_KEYS, 'skills')
 STOP_WORDS = {'and', 'the', 'with', 'for', 'our', 'you', 'your', 'will', 'from', 'that', 'this', 'have', 'work', 'role',
               'are', 'who', 'able', 'such', 'they', 'their', 'using', 'used', 'well', 'team', 'teams', 'into', 'more',
               'other', 'including', 'about', 'what', 'when', 'help', 'across', 'within', 'also', 'not', 'but', 'all'}
@@ -32,8 +33,14 @@ def _skill_items(value):
     return list(dict.fromkeys(item.strip() for item in re.split(r',\s*(?![^()]*\))',value) if item.strip()))
 
 
+def uses_research_reference(title):
+    return bool(re.search(r'\bresearcher\b|\bresearch(?:\s+and\s+(?:engineering|development))?\s+'
+                          r'(?:intern(?:ship)?|engineer|scientist|assistant|associate)\b'
+                          r'|(?:\(\s*|[,–—-]\s*)research(?:\s*\)|\s*$)',title,re.I))
+
+
 def _sources(store, job):
-    facts = store.facts()
+    facts = {key: fact for key, fact in store.facts().items() if key in RESUME_FACT_KEYS}
     if not facts.get('full_name') or not facts.get('email'):
         raise Blocked('resume_facts_required', 'Confirm your full name and email in Your facts.')
     history = store.history_entries()
@@ -42,7 +49,9 @@ def _sources(store, job):
         raise Blocked('resume_history_required', 'Add confirmed employment or project entries with descriptions in Your facts before tailoring a resume.')
     if len(history) > 30:
         raise Blocked('resume_history_too_large', 'Resume assembly supports at most 30 confirmed history entries.')
-    original = store.db.execute("SELECT hash,filename FROM documents WHERE kind='resume'").fetchone()
+    research = (store.db.execute("SELECT hash,filename FROM documents WHERE kind='research_resume'").fetchone()
+                if uses_research_reference(job.get('title','')) else None)
+    original = research or store.db.execute("SELECT hash,filename FROM documents WHERE kind='resume'").fetchone()
     if not original:
         raise Blocked('missing_document', 'Upload your original resume first.')
     path = safe_document(store.root / 'documents' / original['filename'], store.root / 'documents')
@@ -51,6 +60,14 @@ def _sources(store, job):
         raise Blocked('document_tampered')
     settings = store.settings()
     style = validate_style(settings['resume_style'])
+    if research and style['template']=='reference':
+        try:
+            measured,_=style_from_reference(original_bytes)
+        except ValueError:
+            pass
+        else:
+            style=validate_style({**measured,'mode':style['mode'],'max_bullets':style['max_bullets'],
+                                  'rule':style['rule'],'max_pages':min(measured['max_pages'],style['max_pages'])})
     rewriting = style['mode'] == 'rewrite' and settings['tailored_writing']
     skill_groups=[]
     if style['template']=='reference':
@@ -73,6 +90,22 @@ def _sources(store, job):
             # Rewriting is model-assisted writing and follows that separate authorization.
             'writing_voice': guidance(store) if rewriting else None,
             'rewrite': rewriting, 'skill_groups':skill_groups}
+
+
+def _matches_sources(row, fingerprint):
+    if row['fingerprint'] == fingerprint:
+        return True
+    # Older artifacts fingerprinted all applicant facts. Retain their upload
+    # identity when only facts that never appeared in the résumé have changed.
+    try:
+        legacy = json.loads(row['provenance']).get('sources')
+    except (TypeError,ValueError,AttributeError):
+        return False
+    if (not isinstance(legacy,dict) or not isinstance(legacy.get('facts'),dict)
+            or digest(legacy)!=row['fingerprint']):
+        return False
+    return digest({**legacy, 'facts': {key: fact for key, fact in legacy['facts'].items()
+                                      if key in RESUME_FACT_KEYS}}) == fingerprint
 
 
 def _month(value):
@@ -187,7 +220,7 @@ def assemble(sources):
                 value=re.sub(r'^\+1(\d{3})(\d{3})(\d{4})$',r'(\1) \2-\3',value)
             contact.append(display_link(value) if key in ('linkedin', 'github', 'website') and link_target(value) else value)
     order = list(style['section_order'])
-    if reference and 'research' in order and re.search(r'\bresearch\b',job['title'],re.I):
+    if reference and 'research' in order and uses_research_reference(job['title']):
         order.remove('research')
         order.insert(order.index('experience'),'research')
     sections = [(key, built[key]) for key in order if built.get(key)]
@@ -339,7 +372,7 @@ def generate(store, job, provider=None):
     sources = _sources(store, job)
     fingerprint = digest(sources)
     row = store.db.execute("SELECT * FROM application_artifacts WHERE job_id=? AND requirement_key='tailored_resume' ORDER BY revision DESC LIMIT 1", (job['id'],)).fetchone()
-    if row and row['fingerprint'] == fingerprint:
+    if row and _matches_sources(row, fingerprint):
         document = _document(row)
         validate(store, job, document)
         return document
@@ -403,10 +436,11 @@ def sample_content():
 
 def preview(store, style=None, job=None):
     """A PDF in this style: the applicant's confirmed content when available, else labelled sample text."""
-    style = validate_style(style if style is not None else store.settings()['resume_style'])
+    preview_style = validate_style(style) if style is not None else None
     try:
         sources = _sources(store, job or {'id': 'preview', 'url': '', 'company': '', 'title': '', 'description': ''})
-        content = assemble({**sources, 'style': style})
+        preview_style = preview_style or sources['style']
+        content = assemble({**sources, 'style': preview_style})
         sample = False
     except Blocked as error:
         if error.reason not in {'resume_history_required','resume_facts_required','missing_document'}:
@@ -414,8 +448,9 @@ def preview(store, style=None, job=None):
         content = sample_content()
         sample = True
     if sample:
-        content = {**content, 'explanation':[], 'sections': [(key, entries) for key in style['section_order'] for name, entries in content['sections'] if name == key]}
-    data, _, measured = _fit(content, style)
+        preview_style = preview_style or validate_style(store.settings()['resume_style'])
+        content = {**content, 'explanation':[], 'sections': [(key, entries) for key in preview_style['section_order'] for name, entries in content['sections'] if name == key]}
+    data, _, measured = _fit(content, preview_style)
     return {'data': data, 'sample': sample, **measured}
 
 
@@ -429,7 +464,7 @@ def validate(store, job, document):
     if (not row or row['kind'] != 'resume' or document.get('kind') != 'resume' or row['job_id'] != job['id']
             or document.get('job_id') != job['id'] or row['hash'] != document.get('hash') or row['filename'] != document.get('filename')):
         raise Blocked('resume_artifact_changed')
-    if not store.settings()['tailored_resumes'] or row['fingerprint'] != digest(_sources(store, job)):
+    if not store.settings()['tailored_resumes'] or not _matches_sources(row, digest(_sources(store, job))):
         raise Blocked('tailored_resume_stale', 'Your confirmed history, facts, style or posting changed. Prepare the application again.')
     data = safe_document(store.root / 'documents' / row['filename'], store.root / 'documents').read_bytes()
     if hashlib.sha256(data).hexdigest() != row['hash']:

@@ -13,7 +13,7 @@ from hireme.util import Blocked
 
 @pytest.fixture
 def handoff(store,monkeypatch):
-    monkeypatch.setattr('hireme.backup_agent._notify',lambda:None)
+    monkeypatch.setattr('hireme.backup_agent._notify',lambda *a,**k:None)
     monkeypatch.setattr('hireme.human_verification.current_wait',lambda _:{'phase':'challenge','application_id':'app'})
     h=Handoff(SimpleNamespace(store=store,aid='app'),time.time()+60)
     store.db.execute('UPDATE captcha_handoffs SET result=?',(json.dumps({'sequence':0,'revision':'fixture-revision','box':{'x':10,'y':10,'width':100,'height':100}}),))
@@ -144,3 +144,15 @@ def test_fixture_solver_crash_reservation_and_replay_survive_a_fresh_instance(tm
     def forbidden(*args,**kwargs):pytest.fail('A crashed/late experiment must not call the provider again')
     with pytest.raises(Blocked):FixtureSolver(forbidden,**options).solve(challenge)
     with pytest.raises(Blocked):FixtureSolver(forbidden,**options).solve(FixtureChallenge(challenge.origin,challenge.site_key,'other-nonce'))
+
+
+def test_notification_passes_employer_as_data(monkeypatch):
+    import subprocess, sys
+    from hireme import backup_agent
+    calls = []
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: calls.append(args))
+    backup_agent._notify('Evil" & do shell script "rm -rf ~', sound=True)
+    script, separator, message = calls[0][2], calls[0][3], calls[0][4]
+    assert 'rm -rf' not in script and separator == '--' and 'rm -rf' in message
+    assert 'sound name' in script and script.startswith('on run argv')

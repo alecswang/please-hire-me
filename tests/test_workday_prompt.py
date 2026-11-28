@@ -537,6 +537,45 @@ def test_source_search_returning_parent_does_not_expand_the_same_exhausted_group
         assert missing[0][1]=='required_answer_missing'
 
 
+def test_closed_source_menu_retains_observed_leaf_choices_for_review(store,job):
+    from hireme.field_context import protected_from_model
+    with AdaptiveBrowser(store,test_url='http://127.0.0.1') as browser:
+        browser.page.set_content(PROMPT)
+        browser.page.locator('#source').click()
+        browser.page.evaluate("menu.replaceChildren(option('Glassdoor',false),option('LinkedIn',false))")
+        field=observe(browser.page)['fields'][0]
+        browser.job={**job,'answer_scope':job['host'],'source':'simplify:internships'}
+        browser.provider=None;browser._check=lambda:None
+        browser.opened={field['ui_id']};browser.searched={field['ui_id']}
+        browser.search_queries={field['ui_id']:{'Simplify','Other'}}
+        browser.option_cache={}
+        browser._choices(observe(browser.page))
+        browser.page.evaluate("menu.replaceChildren()")
+        choices,answers,_,pending=browser._choices(observe(browser.page))
+        observed=[(f,reason) for f,reason in pending if f['ui_id']==field['ui_id']]
+        assert len(observed)==1 and observed[0][1]=='discovery_source_choice_review'
+        assert observed[0][0]['options']==['Glassdoor','LinkedIn']
+        assert protected_from_model(observed[0][0])
+        assert not any(item.get('field',{}).get('ui_id')==field['ui_id'] for item in choices+answers)
+
+
+def test_source_choice_reuses_only_the_exact_leaf_in_the_same_job_and_group(store,job):
+    from hireme.answers import resolve
+    host='example.wd5.myworkdayjobs.com'
+    workday={**job,'host':host,'source':'simplify:internships'}
+    question={'label':'How Did You Hear About Us?*','type':'combobox','required':True,
+              'options':['LinkedIn','Another Website'],'workday_source_group':'Career/Networking Website'}
+    approval=store.ask(job['id'],host,question['label'],question['options'],field=question,context=workday)
+    store.answer_question(approval,'Another Website')
+    visible={**question,'options':['Indeed','Another Website']}
+    assert resolve(store,host,visible,context=workday)['value']=='Another Website'
+    assert store.saved_answer(host,visible['label'],visible['options'],
+        field={**visible,'option_values':['Indeed','changed-id']},context=workday) is None
+    assert store.saved_answer(host,visible['label'],visible['options'],
+        field={**visible,'workday_source_group':'Referral'},context=workday) is None
+    assert store.saved_answer(host,visible['label'],visible['options'],
+        field=visible,context={**workday,'id':'another-posting'}) is None
+
 def test_country_territory_phone_code_uses_both_confirmed_phone_and_country(store,job):
     from hireme.answers import resolve
     store.put_facts({'phone':'+1 555 123 4567','country':'United States'})

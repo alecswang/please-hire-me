@@ -468,3 +468,23 @@ def test_cron_worker_finds_user_cli_from_minimal_environment_without_forwarding_
     command=line.split(' * * * ',1)[1].replace(r'\%','%')
     result=real_run(command,shell=True,env={'PATH':'/usr/bin:/bin','HOME':str(tmp_path),'USER':'fixture'},capture_output=True,text=True,check=True)
     assert result.stdout.strip()==str(cli)
+
+
+def test_stable_runtime_prefers_the_deployment_link(tmp_path):
+    from hireme.scheduler import stable_runtime
+    snapshot = tmp_path / 'runtimes' / 'build-20261127'
+    (snapshot / 'bin').mkdir(parents=True)
+    site = snapshot / 'lib' / 'python3.14' / 'site-packages'
+    site.mkdir(parents=True)
+    python = snapshot / 'bin' / 'python'
+    python.write_text('')
+    (tmp_path / 'runtime').symlink_to(snapshot)
+    executable, repo = stable_runtime(python, site)
+    assert executable == str(tmp_path / 'runtime' / 'bin' / 'python')
+    assert repo == tmp_path / 'runtime' / 'lib' / 'python3.14' / 'site-packages'
+    # A snapshot the link does not select keeps its own resolved path.
+    other = tmp_path / 'runtimes' / 'other' / 'bin'
+    other.mkdir(parents=True)
+    assert stable_runtime(other / 'python', site) == (str(other / 'python'), site)
+    # Development checkouts are unaffected.
+    assert stable_runtime(tmp_path / '.venv' / 'bin' / 'python', tmp_path)[0] == str(tmp_path / '.venv' / 'bin' / 'python')

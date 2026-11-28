@@ -3,26 +3,53 @@ from __future__ import annotations
 
 import json
 from .util import Blocked, digest, now
-from .field_context import field_context, validate_numeric
+from .field_context import (availability_conflict, field_context, protected_from_model, validate_numeric,
+                            model_derivable, grounded_parts)
 
-VERSION = 2
+VERSION = 4
+SUPPORTED_VERSIONS = (VERSION, 3, 2, 1)
 RECOVERABLE = {'missing_fact','mapping_review','option_mismatch','writing_unsupported',
                'unsupported_or_stale_sample','stale_writing_context','writing_upgrade_needed',
                'required_answer_missing','answer_too_long','numeric_answer_needed'}
+# Reasons a protected-but-derivable question is held with before planning.
+PROTECTED_REASONS = {'application_agreement_review','missing_fact'}
 PROVIDER_FAILURES = {'provider_timeout','provider_error','provider_invalid_output',
                      'provider_unavailable','provider_cli_incompatible'}
 
 
-def cache_key(host, field, context):
-    return digest(['page_answer',VERSION,field_context(host,field,context)])
+def cache_key(host, field, context, *, version=VERSION):
+    identity = field_context(host, field, context)
+    if version >= 4:
+        return digest(['page_answer', version, context.get('id'), context.get('url'), identity])
+    return digest(['page_answer', version, identity])
 
 
-def cached(store, host, field, context):
-    identity=field_context(host,field,context)
-    # Previously prepared packages must still be able to validate their exact cache entry.
-    row=store.db.execute('SELECT body,provenance FROM writing_answers WHERE id IN (?,?) ORDER BY id=? DESC',
-                         (cache_key(host,field,context),digest(['page_answer',1,identity]),cache_key(host,field,context))).fetchone()
-    return {'value':row['body'],'provenance':json.loads(row['provenance'])} if row else None
+def cached(store, host, field, context, *, version=None):
+    protected = protected_from_model(field)
+    if protected and not model_derivable(field) or availability_conflict(field, context):
+        return None
+    if version is not None and version not in SUPPORTED_VERSIONS:
+        return None
+    versions = SUPPORTED_VERSIONS if version is None else (version,)
+    keys = tuple(cache_key(host, field, context, version=item) for item in versions)
+    placeholders = ','.join('?' for _ in keys)
+    rows = {row['id']: row for row in store.db.execute(
+        f'SELECT id,body,provenance FROM writing_answers WHERE id IN ({placeholders})', keys)}
+    for key in keys:
+        if key in rows:
+            row = rows[key]
+            provenance = json.loads(row['provenance'])
+            if protected and not _grounded_current(store, field, provenance):
+                return None
+            return {'value': row['body'], 'provenance': provenance}
+    return None
+
+
+def _grounded_current(store, field, provenance):
+    """A protected answer stays usable only while its exact cited facts are current."""
+    if not provenance.get('grounded_protected') or provenance.get('facts_hash') != digest(store.facts()):
+        return False
+    return grounded_parts(field, provenance.get('sample_parts') or [])
 
 
 def plan(store, host, fields, known, pending, provider, context, *, previous=()):
@@ -34,10 +61,15 @@ def plan(store, host, fields, known, pending, provider, context, *, previous=())
     settings=store.settings()
     if not pending or not settings['tailored_writing'] or not hasattr(provider,'plan_form'):
         return [],pending
+    blocked=lambda field:protected_from_model(field) and not model_derivable(field)
+    awaiting_applicant=any(field.get('required') and blocked(field) for field,_ in pending)
     candidates=[]
     for field,reason in pending:
-        if (reason not in RECOVERABLE or field.get('type') not in {'text','textarea','number','url','select','radio','combobox','yesno','checkbox','checkbox-group'}
+        if ((awaiting_applicant and not field.get('required'))
+                or reason not in RECOVERABLE and not (reason in PROTECTED_REASONS and model_derivable(field))
+                or field.get('type') not in {'text','textarea','number','url','select','radio','combobox','yesno','checkbox','checkbox-group'}
                 or REFUSE.search(field['label']) or STUDENT_QUESTION.fullmatch(field['label'].strip())
+                or blocked(field) or availability_conflict(field,context)
                 or field_key(field['label'])=='high_school_graduation_year'
                 or field.get('history_entry_id') or field.get('section') in {'employment','education'}
                 or field.get('date_format') or field.get('history_date_part')
@@ -93,9 +125,12 @@ def plan(store, host, fields, known, pending, provider, context, *, previous=())
         try:validate_numeric(value,field)
         except Blocked:continue
         parts=[{k:v for k,v in by_id[i].items() if k not in {'id','fact_label'}} for i in ids]
+        protected=protected_from_model(field)
+        if protected and not grounded_parts(field,parts):continue
         answer={'value':value,'provenance':{'tailored':True,'context_answer':True,'page_plan':VERSION,
             'classification':item['classification'],'sample_parts':parts,'text_hash':digest(value),
-            'context_hash':source_hash,'field_hash':digest(specific['field_context']),'facts_hash':facts_hash}}
+            'context_hash':source_hash,'field_hash':digest(specific['field_context']),'facts_hash':facts_hash,
+            **({'grounded_protected':True} if protected else {})}}
         _validate_writing(store,answer)
         store.db.execute('INSERT OR REPLACE INTO writing_answers VALUES(?,?,?)',
                          (cache_key(host,field,bound_context),value,json.dumps(answer['provenance'])))

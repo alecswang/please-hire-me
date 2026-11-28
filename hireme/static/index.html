@@ -1644,7 +1644,7 @@
               >
               <label>Wait for human verification (seconds)
                 <input name="human_verification_wait_seconds" type="number" min="0" max="600" step="1" aria-describedby="human-verification-setting-help" />
-                <span id="human-verification-setting-help" class="help">0 turns waiting off. For supported Ashby forms, show the application browser and stay at the worker desktop to complete a challenge in the same attempt. Maximum: 600 seconds. Turn off background browsing first.</span>
+                <span id="human-verification-setting-help" class="help">New desktop profiles wait 300 seconds. Complete verification in the open application browser when prompted. Set 0 to turn waiting off or choose up to 600 seconds. Background browsing requires 0.</span>
               </label>
               <label class="confirmation"><input name="human_verification_handoff" type="checkbox" aria-describedby="human-handoff-setting-help" /> Allow this dashboard to control the active challenge.</label>
               <p id="human-handoff-setting-help" class="help">Optional. Uses the same isolated application browser and one short-lived controller. Enable a visible browser and a verification wait first.</p>

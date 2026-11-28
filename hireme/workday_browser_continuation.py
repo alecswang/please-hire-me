@@ -3,28 +3,125 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 
 from .util import Blocked,digest
 from .workday_site import site_for_url
 
+REVIEWABLE_ANSWERS={'unsupported_or_stale_answer','history_changed','stale_answer','missing_fact',
+                    'application_agreement_review','posting_question_conflict','required_answer_missing',
+                    'history_confirmation_required','stale_writing_context','unsupported_or_stale_sample'}
 
-def checkpoint(agent,job):
-    from .browser_agent_protocol import guard_pending
-    from .answers import validate_package
-    guard_pending(agent.store,job)
-    row=agent.store.db.execute("SELECT package,hash FROM applications WHERE job_id=? AND state='prepared'",(job['id'],)).fetchone()
+def review_page_signature(fields):
+    # Workday regenerates HTML IDs for some controls when reopening a draft.
+    # Preserve the visible question and its role in the page.
+    keys=('label','type','required','section','section_entry','history_date_part','help_text','help_links')
+    return 'v2:'+digest(sorted(digest([field.get(key) for key in keys]) for field in fields))
+
+
+def restore_review_pages(store,job,metadata):
+    """Recover semantic review keys for the earlier locator-based format."""
+    pages=metadata.get('workday_review_steps',[])
+    pending={page for page in pages if not page.startswith('v2:')}
+    if not pending:return list(pages)
+    from .browser_observation import identity
+    mapped={}
+    for row in store.db.execute("SELECT detail FROM events WHERE subject=? AND kind='browser_agent_checkpoint' ORDER BY seq DESC LIMIT 60",
+                                (job['id'],)):
+        details=json.loads(row['detail']);package=details.get('package')
+        if not isinstance(package,dict) or digest(package)!=details.get('package_hash'):continue
+        previous=package.get('browser_agent',{})
+        if any(previous.get(key)!=metadata.get(key) for key in ('profile_binding','remote_application_hash')):continue
+        for step in previous.get('completed_steps',[]):
+            signature=digest(sorted(identity(field) for field in step['fields']))
+            if signature in pending:mapped[signature]=review_page_signature(step['fields'])
+        if pending<=mapped.keys():break
+    return [mapped.get(page,page) for page in pages]
+
+
+def revalidate_saved_steps(store,job,package):
+    """Refresh current proof for the same values in acknowledged Workday steps."""
+    from .answers import resolve,validate_package
+    from .browser_agent_protocol import validate_browser_package
+    from .field_context import requires_application_approval
+    from .workday_history import resolve_field
+    validate_browser_package(store,job,package)
+    package=deepcopy(package)
+    steps=package['browser_agent']['completed_steps']
+    # The last preview can contain answers to a page that Workday never saved.
+    # Re-read that page through the native flow when the draft is opened.
+    package['steps']=package['steps'][:len(steps)]
+    answers=[]
+    scope=job.get('answer_scope',job['host'])
+    for step in steps:
+        for index,answer in enumerate(step['answers']):
+            field=answer['field'];old=answer.get('provenance',{})
+            if not requires_application_approval(field) and (
+                    'fact_key' in old and set(old)<={'fact_key','revision','option_mapping'}
+                    or set(old)=={'phone_country'} or 'history_entry_id' in old):
+                try:
+                    current=(resolve_field(store,field) if 'history_entry_id' in old
+                             else resolve(store,scope,field,context={**job,'previous_answers':answers}))
+                except Blocked as error:
+                    if error.reason in {'paused','cycle_timeout'}:raise
+                    current=None
+                if current and current['value']==answer['value']:
+                    new=current.get('provenance',{})
+                    if ('fact_key' in old and set(old)==set(new)
+                            and all(old[key]==new[key] for key in old if key!='revision')
+                            or set(old)==set(new)=={'phone_country'} and isinstance(old['phone_country'],dict)
+                            and old['phone_country'].keys()==new['phone_country'].keys()
+                            or 'history_entry_id' in old and set(old)==set(new)
+                            and old['history_entry_id']==new['history_entry_id']
+                            and old['history_key']==new['history_key']):
+                        step['answers'][index]=answer=current
+            answers.append(answer)
+    package['answers']=answers
+    package['facts_hash']=digest(store.facts())
+    validate_package(store,job,package)
+    return package
+
+
+def _saved_package(store,job):
+    row=store.db.execute("SELECT package,hash FROM applications WHERE job_id=? AND state='prepared'",(job['id'],)).fetchone()
     if row:package=json.loads(row['package']);checksum=row['hash']
     else:
-        event=agent.store.db.execute("SELECT detail FROM events WHERE kind='browser_agent_checkpoint' AND subject=? ORDER BY seq DESC LIMIT 1",(job['id'],)).fetchone()
+        event=store.db.execute("SELECT detail FROM events WHERE kind='browser_agent_checkpoint' AND subject=? ORDER BY seq DESC LIMIT 1",(job['id'],)).fetchone()
         if not event:return None
         event=json.loads(event['detail']);package=event.get('package');checksum=event.get('package_hash')
     if not isinstance(package,dict) or digest(package)!=checksum:raise Blocked('package_tampered')
+    return package
+
+
+def saved_resume_is_current(store,job):
+    """Release a stale résumé hold only after checking the saved document."""
+    from .browser_agent_protocol import guard_pending
+    from .tailored_resumes import validate
+    try:
+        guard_pending(store,job)
+        package=_saved_package(store,job)
+        if not package or not package.get('browser_agent',{}).get('remote_application_hash'):
+            return False
+        resume=next((document for document in package['documents'] if document.get('kind')=='resume'),None)
+        return bool(resume and validate(store,job,resume))
+    except (Blocked,ValueError,KeyError,TypeError):
+        return False
+
+
+def checkpoint(agent,job):
+    from .browser_agent_protocol import guard_pending
+    guard_pending(agent.store,job)
+    package=_saved_package(agent.store,job)
+    if not package:return None
     metadata=package.get('browser_agent',{})
     remote=metadata.get('remote_application_hash')
     if (metadata.get('profile_binding')!=agent.binding
             or not isinstance(remote,str) or not re.fullmatch('[a-f0-9]{64}',remote)):return None
-    package['facts_hash']=digest(agent.store.facts())
-    validate_package(agent.store,job,package)
+    try:revalidate_saved_steps(agent.store,job,package)
+    except Blocked as error:
+        # This path only verifies the exact owner's employer record. The
+        # executor must re-review stale answers before it can finalize.
+        if error.reason not in REVIEWABLE_ANSWERS:raise
     def bound(operation_id,kinds):
         operation=agent.store.db.execute("SELECT * FROM draft_operations WHERE id=? AND job_id=? AND state='acknowledged'",(operation_id,job['id'])).fetchone()
         if not operation or operation['operation'] not in kinds:return False
