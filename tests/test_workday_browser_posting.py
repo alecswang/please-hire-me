@@ -181,11 +181,20 @@ def test_aggregator_title_without_the_official_record_is_not_a_change(posting_pa
         inspect_posting(posting_page,{'url':URL,'title':'Different job'},lambda:None,identity=identity)
 
 
-def test_denied_workday_record_is_not_public(store):
+@pytest.mark.parametrize('result,reason',[
+    # Workday's own refusal of a private requisition.
+    ({'status':403,'data':{'errorCode':'S22','httpStatus':403,'message':'permission denied'}},'expired_posting'),
+    # An edge denial without Workday's record is read again later.
+    ({'status':403,'data':None},'posting_fetch_failed'),
+    ({'status':403,'data':None,'challenge':True},'workday_rate_limited'),
+    ({'status':429,'data':None},'workday_rate_limited'),
+])
+def test_denied_workday_record_is_not_public(store,result,reason):
     from hireme.workday_browser_posting import verified_posting
-    page=SimpleNamespace(evaluate=lambda *args,**kwargs:{'status':403,'data':None})
-    with pytest.raises(Blocked,match='expired_posting'):
+    page=SimpleNamespace(evaluate=lambda *args,**kwargs:result)
+    with pytest.raises(Blocked) as error:
         verified_posting(page,{'url':URL,'title':TITLE},lambda:None)
+    assert error.value.reason==reason
 
 
 def test_configured_employers_other_public_sites_and_locale_case():

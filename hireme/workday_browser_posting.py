@@ -9,7 +9,7 @@ from .browser_observation import observe
 from .util import Blocked,digest
 from .workday_site import requisition_key,site_for_url
 
-VERSION=6
+VERSION=7
 
 
 def public_identity(job,data,*,allow_saved=False):
@@ -44,15 +44,21 @@ def verified_posting(page,job,checkpoint,*,saved_application=None):
                 headers:{accept:'application/json'},signal:c.signal});
                 const text=await r.text();if(text.length>2000000)throw new Error('Oversized posting');
                 let data=null;try{data=JSON.parse(text)}catch{}
-                return {status:r.status,data};
+                return {status:r.status,data,challenge:r.headers.get('cf-mitigated')==='challenge'};
             }finally{clearTimeout(timer);}
         }''',url)
     except Exception:result=None
     identity=None;saved_proof=None
     questionnaires={}
     status=result.get('status') if isinstance(result,dict) else None
+    if status==429 or isinstance(result,dict) and result.get('challenge') is True:
+        raise Blocked('workday_rate_limited','Workday is rate limiting this connection (HTTP 429); no request is retried')
     if status==403:
-        raise Blocked('expired_posting','Workday denies public access to this requisition (HTTP 403)')
+        # Only Workday's own JSON refusal closes a requisition. An edge or
+        # HTML denial is unverified and read again in a later cycle.
+        if isinstance(result.get('data'),dict):
+            raise Blocked('expired_posting','Workday denies public access to this requisition (HTTP 403)')
+        raise Blocked('posting_fetch_failed','Workday refused the public record without an official response (HTTP 403)')
     if isinstance(result,dict):
         if result.get('status') in {404,410}:
             raise Blocked('expired_posting','Workday no longer publishes this requisition')

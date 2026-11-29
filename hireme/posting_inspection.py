@@ -62,7 +62,11 @@ def inspect(store,job):
                             return route.continue_() if public_host(parsed.hostname) else route.abort()
                     reader._route(route)
                 reader.context.route('**/*',readonly)
-                reader.page.goto(navigation,wait_until='domcontentloaded',timeout=45000)
+                loaded=reader.page.goto(navigation,wait_until='domcontentloaded',timeout=45000)
+                if workday and loaded is not None and loaded.status==429:
+                    # Workday's edge throttles by client address. Never wait
+                    # out or answer its challenge; stop all Workday reads.
+                    raise Blocked('workday_rate_limited','Workday is rate limiting this connection (HTTP 429); no request is retried')
                 if job['host'].endswith('.myworkdayjobs.com'):
                     from .workday_browser_posting import verified_posting
                     job=verified_posting(reader.page,job,store.checkpoint)
@@ -99,9 +103,12 @@ def refresh_candidates(store,rows,settings,limit):
     ashby_snapshot=screening_snapshot(store)
     pay_checked_after=(datetime.now(timezone.utc)-timedelta(hours=12)).isoformat()
     pending_writes=pending_write_jobs(store)
+    from .discovery import record_workday_rate_limit,workday_backoff_until
+    workday_paused=workday_backoff_until(store) is not None
     for row in rows:
         if read>=limit:break
         job=json.loads(row['payload'])
+        if workday_paused and job['host'].endswith('.myworkdayjobs.com'):continue
         stale=(job['host']=='jobs.ashbyhq.com' and store.db.execute(
             "SELECT 1 FROM job_holds WHERE job_id=? AND reason='posting_changed_review'",(job['id'],)).fetchone())
         if not (needs_details(job) or stale):
@@ -138,6 +145,12 @@ def refresh_candidates(store,rows,settings,limit):
             store.event('posting_details_read',job['id'],{'run_id':store.active_run_id,'source':'anonymous_employer_read'})
         except Blocked as error:
             if error.reason in {'paused','cycle_timeout'}:raise
+            if error.reason=='workday_rate_limited':
+                # Held as a transient read failure; the shared backoff decides
+                # when any Workday tenant is contacted again.
+                record_workday_rate_limit(store,'posting_details');workday_paused=True
+                store.block(job['id'],'posting_fetch_failed',error.detail);hold(store,job,'posting_fetch_failed',error.detail,'screening')
+                continue
             store.block(job['id'],error.reason,error.detail);hold(store,job,error.reason,error.detail,'screening')
         except Exception as error:
             store.checkpoint()

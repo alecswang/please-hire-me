@@ -381,6 +381,20 @@ def _record_workday_portal(store,state,previous,checked):
                      (WORKDAY_PORTAL_SOURCE,status,now(),error,json.dumps(payload)))
 
 
+def workday_backoff_until(store):
+    """While Workday is rate limiting this client, no tenant is contacted."""
+    due,payload=_workday_portal_due(store,time.time())
+    if due or payload.get('failure_kind')!='rate_limited':return None
+    return payload['next_check']
+
+
+def record_workday_rate_limit(store,source):
+    """Any Workday 429 backs off every Workday read: it throttles by client address."""
+    _,previous=_workday_portal_due(store,time.time())
+    _record_workday_portal(store,{'rate_limited':True,'retry_after':None,'requests':0},previous,time.time())
+    store.event('workday_rate_limited',WORKDAY_PORTAL_SOURCE,{'source':source,'until':workday_backoff_until(store)})
+
+
 def sweep_portals(store,net=None):
     from .portals import collect
     net=net or Network(time.monotonic()+600,checkpoint=store.checkpoint)

@@ -39,6 +39,7 @@ REASON_GUIDANCE = {
     'resume_not_attached': ('The selected resume is not verified in this application', 'Attach the confirmed resume in the employer application. A filename or an existing profile resume alone does not verify its contents.'),
     'prior_application_company_review': ('The employer name needs checking', 'Retry the email scan or add a confirmed company alias. A board slug alone is not an employer name.'),
     'prior_application_email': ('An earlier application was found in email', 'Review Past applications in Settings → Connections. Check the original message before applying again.'),
+    'workday_rate_limited': ('Workday is rate limiting this connection', 'Workday reads and applications resume on their own after the backoff. Nothing is retried early.'),
     'prior_application_scan_incomplete': ('Email history still needs checking', 'Continue scanning past applications in Connections. This role stays held until the company scan completes.'),
     'prior_application_mail_unavailable': ('Gmail history could not be checked', 'Check Gmail access in Connections and retry the scan. No application was attempted.'),
     'prior_application_mail_access_denied': ('Gmail denied email-history access', 'Check Gmail permissions and API access in Connections, then retry. Reconnecting may be required. Duplicate holds remain in place.'),
