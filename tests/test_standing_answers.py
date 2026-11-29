@@ -89,6 +89,8 @@ def test_weekly_hours_above_the_confirmed_maximum_abstain(facts):
     assert standing_answers.weekly_hours(facts, question) is None
     assert standing_answers.weekly_hours(facts, field('Are you comfortable committing to 50 hours per week?*'))['value'] == 'Yes'
     assert standing_answers.weekly_hours(facts, field('Are you willing to travel 50 hours per week?*')) is None
+    assert standing_answers.weekly_hours(facts, field('Are you able to work 40 hours per week during the school year?*')) is None
+    assert standing_answers.weekly_hours(facts, field('Are you able to work 15 hours per week during the school year?*'))['value'] == 'Yes'
 
 
 def test_annual_compensation_from_confirmed_hourly_rates(facts):

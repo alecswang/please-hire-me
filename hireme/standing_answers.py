@@ -166,6 +166,10 @@ def weekly_hours(store, field):
             or not re.fullmatch(r'[^?]{0,200}\b(?:are|would|will|can|do) you[^?]{0,300}\?', label, re.I)
             or re.search(r'\b(?:unpaid|without pay|relocat|travel)\b', label, re.I)):
         return None
+    # A full-time student commits more than 20 hours only outside the school term.
+    if hours[0] > 20 and re.search(r'school year|academic year|semester|quarter|during (?:the )?(?:fall|spring|winter)\b|'
+                                   r'while (?:in|attending) (?:school|classes)|during classes', label, re.I):
+        return None
     keys = ['max_weekly_hours']
     if re.search(r'\bon.?site|in.?person|in (?:the|our) office|\bHQ\b|headquarters|days (?:a|per) week', label, re.I):
         keys += ['onsite', 'advertised_work_schedule']
