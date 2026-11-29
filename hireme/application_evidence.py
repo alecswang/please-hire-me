@@ -84,7 +84,8 @@ def native_verdict(events, url):
     # Lever's acknowledged reply is itself the fresh, native HTML receipt.
     # Ashby's FormSubmitSuccess is an acknowledgement only: preserve a
     # separate observed receipt before it can settle an uncertain outcome.
-    receipt_verified=platform=='lever' or platform in {'ashby','greenhouse'} and any(
+    redirected=platform=='lever' and proof.get('redirect')=='thanks' and proof.get('http_status') in (302,303)
+    receipt_verified=platform=='lever' and not redirected or (platform in {'ashby','greenhouse'} or redirected) and any(
         e['kind']=='submission_receipt_verified' and e['seq']>replies[0]['seq']
         and e['detail'].get('platform')==platform and e['detail'].get('fresh') is True
         and e['detail'].get('posting_identity')==list(application_identity(url))
@@ -99,7 +100,7 @@ def native_verdict(events, url):
     if (proof.get('acknowledged') is True and proof.get('evidence_version')==VERSION
             and receipt_verified
             and proof.get('platform')==platform and proof.get('posting_identity')==list(application_identity(url))
-            and isinstance(proof.get('http_status'),int) and 200<=proof['http_status']<300
+            and isinstance(proof.get('http_status'),int) and (200<=proof['http_status']<300 or redirected)
             and isinstance(response_proof,str) and len(response_proof)==64
             and isinstance(proof.get('request_hash'),str) and len(proof['request_hash'])==64
             and writes[0]['detail'].get('request_hash')==proof['request_hash']):

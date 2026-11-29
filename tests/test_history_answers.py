@@ -215,3 +215,13 @@ def test_leading_acronym_names_the_employer_only_in_capitals(store):
     store.put_history_entry('employment', {'organization': 'TTM Technologies', 'title': 'Intern'}, source='user', confirmed=True)
     with pytest.raises(Blocked):
         resolve(store, ttm['host'], question, context=ttm)
+
+
+def test_public_internship_list_source_is_another_job_board():
+    from hireme.answers import _discovery_answer
+    options = ['American Banking Association', 'CareerBuilder', 'Glassdoor', 'Handshake', 'Indeed',
+               'Other Job Board', 'Simply Hired', 'ZipRecruiter']
+    job = {'source': 'tech-internships:summer', 'company': 'The Federal Reserve System'}
+    assert _discovery_answer('How Did You Hear About Us?*', options, job)['value'] == 'Other Job Board'
+    # Named boards are never claimed for a listing they did not supply.
+    assert _discovery_answer('How Did You Hear About Us?*', ['Indeed', 'Glassdoor', 'Handshake'], job) is None

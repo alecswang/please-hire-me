@@ -54,6 +54,8 @@ class ReceiptHTML(HTMLParser):
 
 
 class LeverSubmission:
+    redirected=False;thanks_url=None
+
     @staticmethod
     def _empty_survey_metadata(form):
         """Native optional survey descriptors contain questions, never answers."""
@@ -197,6 +199,10 @@ class LeverSubmission:
                 or posting.path.rstrip('/') not in {parsed.path,parsed.path[:-6]}):
             raise Blocked('unsupported_form','The native Lever posting identity is unverified')
         self.url=browser.page.url
+        # Lever answers an accepted POST with a redirect to this posting's
+        # receipt page. Only that exact path, with no query, can carry it.
+        self.thanks_url='https://'+parsed.hostname+'/'+match[1]+'/'+match[2]+'/thanks'
+        self.redirected=False
         row=self.store.application_record(application_id)
         if (not row or row['state']!='prepared' or row['job_id']!=job['id']
                 or row['hash']!=digest(package) or json.loads(row['package'])!=package):
@@ -307,8 +313,16 @@ class LeverSubmission:
         if not self.used or self.response_seen or key not in self.request_keys:return
         # Body reads can reenter the outcome poller; pending is not failure.
         self.response_seen=True
-        content='';rejection=None
+        content='';rejection=None;redirect=None
         try:
+            if response.status in (302,303):
+                from urllib.parse import urljoin
+                location=urljoin(self.url,response.headers.get('location',''))
+                if location==self.thanks_url:
+                    # The redirect is an acknowledgement only. A fresh receipt
+                    # rendered at that exact page must still be observed.
+                    redirect='thanks';self.redirected=True;self.acknowledged=True
+                return
             content_type=response.headers.get('content-type','').split(';')[0].strip().casefold()
             content=response.text()
             if len(content)>2000000:return
@@ -324,10 +338,13 @@ class LeverSubmission:
         finally:
             self.failed=not self.acknowledged
             from .util import application_identity
-            self.store.event('native_submission_response',self.aid,{'platform':'lever','acknowledged':self.acknowledged,
+            detail={'platform':'lever','acknowledged':self.acknowledged,
                 'evidence_version':1,'posting_identity':list(application_identity(self.url)),
                 'http_status':response.status,'request_hash':self.transport_hash,
-                'response_sha256':hashlib.sha256(content.encode()).hexdigest(),'rejection_code':rejection})
+                'response_sha256':hashlib.sha256(content.encode()).hexdigest(),'rejection_code':rejection}
+            if redirect:detail['redirect']=redirect
+            self.store.event('native_submission_response',self.aid,detail)
 
     def receipt_matches(self,page_url):
+        if self.redirected:return self.acknowledged and page_url==self.thanks_url
         return self.acknowledged and page_url==self.url

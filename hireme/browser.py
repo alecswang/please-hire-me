@@ -678,8 +678,13 @@ class Browser:
         platform='ashby';request_hash=signature[2] if signature else None
         if not request_hash:
             from .greenhouse_submission import GreenhouseSubmission
+            from .lever_submission import LeverSubmission
             if isinstance(self.native_submission,GreenhouseSubmission):
                 platform='greenhouse';request_hash=getattr(self.native_submission,'request_hash',None)
+            elif (isinstance(self.native_submission,LeverSubmission) and self.native_submission.redirected
+                    and self.native_submission.receipt_matches(self.page.url)):
+                # Only Lever's redirect flow needs a separate rendered receipt.
+                platform='lever';request_hash=getattr(self.native_submission,'transport_hash',None)
         if not request_hash:return
         from .util import application_identity
         self.store.event('submission_receipt_verified',self.aid,{

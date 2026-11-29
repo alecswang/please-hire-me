@@ -317,3 +317,53 @@ def test_location_requires_same_approved_selected_name_and_holds_unreviewed_resi
     lever.form['controls'][-1]['value']=json.dumps({'id':'another-city','name':'Unapproved city'})
     lever.form['entries'][-1]['value']=lever.form['controls'][-1]['value']
     with pytest.raises(Blocked,match='field_verification_failed'):LeverSubmission(lever.browser,lever.job,lever.package,lever.aid)
+
+
+def redirect(req,location):
+    return SimpleNamespace(request=req,status=302,headers={'location':location},text=lambda:'')
+
+
+def test_redirect_to_the_exact_thanks_page_needs_a_fresh_rendered_receipt(store,lever):
+    from hireme.application_evidence import snapshot
+    from hireme.browser import Browser
+    grant=LeverSubmission(lever.browser,lever.job,lever.package,lever.aid);store.begin_submit(lever.aid)
+    req=request(lever);assert grant.grant(req,key(req))
+    grant.observe(redirect(req,'/acme/11111111-1111-4111-8111-111111111111/thanks'),key(req))
+    thanks=lever.job['url']+'/thanks'
+    assert grant.acknowledged and not grant.failed and grant.receipt_matches(thanks)
+    assert not grant.receipt_matches(req.url) and not grant.receipt_matches(thanks+'?x=1')
+    saved=json.loads(store.db.execute("SELECT detail FROM events WHERE kind='native_submission_response'").fetchone()[0])
+    assert saved['redirect']=='thanks' and saved['http_status']==302
+    # The redirect alone is not a receipt.
+    store.finish(lever.aid,'confirmed','Application submitted!')
+    assert snapshot(store,lever.aid)['verification_method']!='native_ats_acknowledgement'
+
+
+def test_redirect_receipt_rendered_on_the_thanks_page_confirms(store,lever):
+    from hireme.application_evidence import snapshot
+    from hireme.browser import Browser
+    grant=LeverSubmission(lever.browser,lever.job,lever.package,lever.aid);store.begin_submit(lever.aid)
+    req=request(lever);assert grant.grant(req,key(req))
+    grant.observe(redirect(req,'https://jobs.lever.co/acme/11111111-1111-4111-8111-111111111111/thanks'),key(req))
+    page=SimpleNamespace(url=lever.job['url']+'/thanks')
+    browser=SimpleNamespace(store=store,aid=lever.aid,ashby_submission=None,native_submission=grant,page=page)
+    Browser._record_native_receipt(browser,lever.job,'Machine Learning Engineer Intern\nApplication submitted!')
+    store.finish(lever.aid,'confirmed','Application submitted!')
+    assert snapshot(store,lever.aid)['verification_method']=='native_ats_acknowledgement'
+
+
+@pytest.mark.parametrize('location',[
+    '/acme/99999999-9999-4999-8999-999999999999/thanks',
+    '/other/11111111-1111-4111-8111-111111111111/thanks',
+    '/acme/11111111-1111-4111-8111-111111111111/thanks?status=failed',
+    '/acme/11111111-1111-4111-8111-111111111111/apply',
+    'https://jobs.eu.lever.co/acme/11111111-1111-4111-8111-111111111111/thanks',
+    'https://attacker.invalid/acme/11111111-1111-4111-8111-111111111111/thanks',
+    '',
+])
+def test_redirect_anywhere_else_is_not_an_acknowledgement(store,lever,location):
+    grant=LeverSubmission(lever.browser,lever.job,lever.package,lever.aid);store.begin_submit(lever.aid)
+    req=request(lever);assert grant.grant(req,key(req))
+    grant.observe(redirect(req,location),key(req))
+    assert grant.response_seen and grant.failed and not grant.acknowledged
+    assert not grant.receipt_matches(lever.job['url']+'/thanks')
