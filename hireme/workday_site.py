@@ -31,7 +31,9 @@ def site_for_url(url):
     from .portals import WORKDAY
     configured=next((row for row in WORKDAY if row[4]==parsed.hostname),None)
     if configured and path['site']!=configured[3]:raise ValueError('The Workday career site does not match its configured employer')
-    return WorkdaySite(parsed.hostname,match['tenant'],match['shard'],path['site'],path['posting'])
+    # Hostnames cannot carry underscores, so Workday writes a tenant such as
+    # sallie_mae as sallie-mae in its host; its API paths use the tenant id.
+    return WorkdaySite(parsed.hostname,match['tenant'].replace('-','_'),match['shard'],path['site'],path['posting'])
 
 
 def is_workday_url(url):

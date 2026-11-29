@@ -10,7 +10,7 @@ from .field_context import (APPLICANT_VIDEO_LINK, DESIRED_TOTAL_COMPENSATION, EM
 from .answer_context import GENERIC_WORK_COUNTRY, employment_country_question, work_country_location, us_city_location
 
 # Bump when deterministic resolution changes so unattempted holds can recheck.
-AUTOMATIC_ANSWER_VERSION = 43
+AUTOMATIC_ANSWER_VERSION = 44
 PRIMARY_WORK_LOCATION = re.compile(r'where will you primarily be working from if hired[? *]*', re.I)
 INDUSTRY_YEARS_QUESTION = re.compile(r'how many years of industry experience do you have[? *]*', re.I)
 WRITING_SOURCE_VERSION = 4
@@ -215,7 +215,7 @@ def field_key(label):
     if re.fullmatch(r'(?:are you )?(?:willing|open)(?: and able)? to relocat(?:e|ion)(?: for (?:this|the) (?:role|position|job|internship))?',label):return 'relocate'
     if re.fullmatch(r'what is your gender(?: identity)?',label):return 'gender'
     if re.fullmatch(r'how would you describe your gender identity',label):return 'gender'
-    if re.fullmatch(r'what is your (?:cumulative )?gpa',label):return 'gpa'
+    if re.fullmatch(r'what is your (?:cumulative )?gpa|(?:cumulative )?gpa \(undergraduate\)|undergraduate (?:cumulative )?gpa',label):return 'gpa'
     if re.fullmatch(r'what is your (?:race or ethnicity|race|ethnicity)',label):return 'race'
     if re.fullmatch(r'what is your disability status',label):return 'disability'
     if re.fullmatch(r"(?:what is your )?(?:military|(?:protected )?veteran(?:['’]s)?) status",label):return 'veteran'
@@ -297,6 +297,23 @@ def _option_value(key, value, options, context=None):
         if matches:
             if len(matches)!=1:raise Blocked('option_mismatch')
             return matches[0]
+        # A list of evenly spaced point values (4.00, 3.95, ...) that skips the
+        # exact GPA: choose the nearest value below it, which never overstates.
+        points=sorted({Decimal(o.strip()) for o in options if re.fullmatch(r'\d\.\d{1,2}',o.strip())})
+        steps={b-a for a,b in zip(points,points[1:])}
+        if len(points)>=5 and len(steps)==1 and next(iter(steps))<=Decimal('0.1') and points[0]<score<points[-1]:
+            below=max(point for point in points if point<=score)
+            chosen=[o for o in options if re.fullmatch(r'\d\.\d{1,2}',o.strip()) and Decimal(o.strip())==below]
+            if len(chosen)==1:return chosen[0]
+    if key in {'sat_score','sat_superscore'} and re.fullmatch(r'\d{3,4}',value):
+        score=int(value);matches=[]
+        for option in options:
+            text=' '.join(option.split()).casefold()
+            exact=re.fullmatch(r'(\d{3,4})(?:\s*(?:/|out of)\s*1600)?',text)
+            interval=re.fullmatch(r'(\d{3,4})\s*[-–]\s*(\d{3,4})',text)
+            if exact and int(exact[1])==score or interval and int(interval[1])<=score<=int(interval[2]):matches.append(option)
+        if len(matches)==1:return matches[0]
+        if matches:raise Blocked('option_mismatch')
     if key in {'college_start','graduation'}:
         import calendar
         months={normalize(name):i for i,name in enumerate(calendar.month_name) if i}
@@ -1645,6 +1662,7 @@ def resolve(store, host, field, provider=None, context=None):
     context['single_line']=field.get('type')=='text'
     context['field_context']=field_context(host,field,context)
     from .history_answers import derived_answer as history_derived_answer
+    from .standing_answers import derived_answer as standing_derived_answer
     from .application_preferences import (advertised_date_answers, advertised_schedule, advised_technical_preference,
                                           employer_application_terms, employer_relationship_disclosure,
                                           fixed_summer_program_dates,
@@ -1722,7 +1740,8 @@ def resolve(store, host, field, provider=None, context=None):
                   or _phone_country_answer(store,field) or _employer_authorization_support(store,field,context)
                   or _us_eeo_ethnicity(store,field,context)
                   or _prior_company_application(store,field,context)
-                  or history_derived_answer(store,field,context))
+                  or history_derived_answer(store,field,context)
+                  or standing_derived_answer(store,field,context))
         if ordinary:
             if ordinary['provenance'].get('application_preference'):
                 if not _fits_writing_limits(ordinary['value'],field,context):raise Blocked('answer_too_long',label)
@@ -1966,13 +1985,20 @@ def resolve(store, host, field, provider=None, context=None):
                 if field.get('required'):raise Blocked('missing_fact',label)
                 store.resolve_known_question(host,label,options,field=field,context=context)
                 return None
-            value=fact['value']
+            value=fact['value'];source_key=key
+            if key=='salary' and context.get('id'):
+                from .policy import employment_kind
+                part_time=store.facts().get('parttime_salary')
+                if employment_kind(context)=='part-time' and part_time and part_time.get('confirmed'):
+                    # School-year part-time roles use their own confirmed rate.
+                    fact=part_time;value=fact['value'];source_key='parttime_salary'
             if key=='salary' and re.search(r'\bhourly (?:rate|pay)\b',label,re.I):
                 hourly=re.fullmatch(r'\$?(\d+(?:\.\d+)?)\s*(?:/\s*(?:hr?|hours?)|per hour|hourly)',value,re.I)
                 if not hourly:raise Blocked('missing_fact','Confirm an hourly pay requirement; an annual amount cannot be converted without a confirmed schedule')
                 value=hourly[1]
             value=present(key,value,field)
             provenance={'fact_key':key,'revision':fact['revision']}
+            if source_key!=key:provenance['source_fact']=source_key
     if field.get('type')=='checkbox-group' and options and selections(value,options):
         # Exact choices for a question that states how many it wants.
         if not _listed_answer(field,value):raise Blocked('option_mismatch',label)

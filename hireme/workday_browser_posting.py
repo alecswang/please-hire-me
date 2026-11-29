@@ -9,7 +9,7 @@ from .browser_observation import observe
 from .util import Blocked,digest
 from .workday_site import site_for_url
 
-VERSION=4
+VERSION=5
 
 
 def public_identity(job,data,*,allow_saved=False):
@@ -48,6 +48,9 @@ def verified_posting(page,job,checkpoint,*,saved_application=None):
     except Exception:result=None
     identity=None;saved_proof=None
     questionnaires={}
+    status=result.get('status') if isinstance(result,dict) else None
+    if status==403:
+        raise Blocked('expired_posting','Workday denies public access to this requisition (HTTP 403)')
     if isinstance(result,dict):
         if result.get('status') in {404,410}:
             raise Blocked('expired_posting','Workday no longer publishes this requisition')
@@ -115,7 +118,12 @@ def inspect_posting(page,job,checkpoint,timeout=25,identity=None):
                 description=descriptions.inner_text().strip()
                 if description:return description
             else:
-                mismatch=('posting_changed_review','The employer posting title changed') if not title_matches else (
+                # Without the official record the saved title may be an
+                # aggregator's wording, so a differing heading is unverified,
+                # not a change. It is read again in a later cycle.
+                changed=(('posting_changed_review','The employer posting title changed') if identity else
+                         ('posting_fetch_failed','The official Workday record was unavailable to verify the title'))
+                mismatch=changed if not title_matches else (
                     'posting_inspection_review','The rendered posting does not identify the saved requisition')
                 if identity_deadline is None:identity_deadline=min(deadline,time.monotonic()+3)
                 if time.monotonic()>=identity_deadline:raise Blocked(*mismatch)

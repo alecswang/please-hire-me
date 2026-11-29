@@ -66,8 +66,10 @@ def employer_application_terms(field, job, facts):
 def employer_relationship_disclosure(store,field,job):
     """Match the disclosure to both confirmed companies and a binary control."""
     label = ' '.join(field['label'].split())
-    question = re.match(r'Are you currently employed by (?:a|an) (.{1,100}?) customer( or (?:business )?partner)?\?',
-                        label, re.I)
+    question = (re.match(r'Are you currently employed by (?:a|an) (.{1,100}?) customer( or (?:business )?partner)?\?',
+                         label, re.I)
+                or re.fullmatch(r'Are you currently employed by (?:any|an) organization that is a (?:client or customer|customer or client|customer|client)'
+                                r' of (.{1,100}?)()\?[ *✱]*', label, re.I))
     options = field.get('options', [])
     company = store.company(job.get('company', ''))
     if not question or not company or store.company(question[1]) != company or set(options) != {'Yes','No'} or len(options) != 2:

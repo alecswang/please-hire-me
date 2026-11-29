@@ -243,6 +243,15 @@ FACTS = {
     "robots_experience": "Direct experience working with robots (Yes / No)",
     "humanoids_experience": "Direct experience working with humanoid robots (Yes / No)",
     "decline_unanswered_demographics": "Use an offered decline choice for required demographic questions with no supplied answer (Yes / No)",
+    "debarred": "Ever debarred by the FDA or excluded by the OIG (Yes / No)",
+    "family_health_care_professionals": "Immediate family members are practicing health care professionals (Yes / No)",
+    "referred": "Referred to applications by an employee, leader, client, vendor or official (Yes / No)",
+    "math_competitions": "Participated in math or programming olympiads such as IMO, USAMO, Putnam, USACO, IOI or ICPC (Yes / No)",
+    "act_taken": "Took the ACT (Yes / No)",
+    "strongest_programming_language": "Strongest programming language",
+    "max_weekly_hours": "Most hours per week you will commit to (for example 60)",
+    "relocation_assistance": "Need relocation assistance from the employer (Yes / No)",
+    "parttime_salary": "Desired hourly pay for part-time roles during the school year (for example $20/hr)",
 }
 REQUIRED = {"full_name", "first_name", "last_name", "email", "phone", "location", "graduation",
             "work_authorized_us", "needs_sponsorship", "us_person", "professional_years", "skills"}
@@ -255,6 +264,7 @@ BOOLEANS |= {'standard_application_acknowledgment','advertised_work_schedule','a
 BOOLEANS |= {'clearance_eligible'}
 BOOLEANS |= {'accept_employer_application_terms','customer_or_business_development_experience','employment_restrictions'}
 BOOLEANS |= {'outstanding_offers','women_program_interest','ip_assignment_obligations'}
+BOOLEANS |= {'debarred','family_health_care_professionals','referred','math_competitions','act_taken','relocation_assistance'}
 
 
 def validate_fact(key: str, value: str) -> str:
@@ -291,6 +301,12 @@ def validate_fact(key: str, value: str) -> str:
         raise ValueError('Use a SAT total from 400 to 1600, in increments of 10')
     if key in {"email", "alternate_email"} and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
         raise ValueError("Invalid email")
+    if key == 'max_weekly_hours' and (not re.fullmatch(r'\d{2}', value) or not 10 <= int(value) <= 80):
+        raise ValueError('Use a whole number of hours from 10 to 80')
+    if key == 'parttime_salary' and not re.fullmatch(r'\$\d{1,3}(?:\.\d{1,2})?/hr', value):
+        raise ValueError('Use an hourly amount such as $20/hr')
+    if key == 'strongest_programming_language' and not re.fullmatch(r'[A-Za-z][A-Za-z0-9+#. -]{0,30}', value):
+        raise ValueError('Name one programming language')
     if key == "professional_years" and (not re.fullmatch(r"\d+(?:\.\d+)?", value) or float(value) > 80):
         raise ValueError("Invalid experience")
     if key == "gpa" and not re.fullmatch(r"\d(?:\.\d+)?(?:\s*/\s*\d(?:\.\d+)?)?", value):

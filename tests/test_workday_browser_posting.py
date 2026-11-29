@@ -49,7 +49,9 @@ def test_changed_or_expired_rendered_posting_does_not_authorize_application(post
     if change=='title':posting_page.locator('h1').evaluate('e=>e.textContent="Different job"')
     elif change=='req':posting_page.locator('p').evaluate('e=>e.textContent="JR99999"')
     else:posting_page.set_content("<h1>Careers</h1><p>The page you are looking for doesn't exist.</p>")
-    with pytest.raises(Blocked,match=reason):inspect_posting(posting_page,{'url':URL,'title':TITLE},lambda:None)
+    # A title change is established against the official record's title.
+    identity={'requisition_id':'JR12345','title':TITLE}
+    with pytest.raises(Blocked,match=reason):inspect_posting(posting_page,{'url':URL,'title':TITLE},lambda:None,identity=identity)
 
 
 @pytest.mark.parametrize('tailored',[False,True])
@@ -152,3 +154,25 @@ def test_shared_workday_translation_cdn_is_a_read_only_asset_source(resource_typ
     assert not asset_read('ntst.wd1.myworkdayjobs.com',SimpleNamespace(url=url,method='GET',resource_type='document'))
     assert not asset_read('ntst.wd1.myworkdayjobs.com',SimpleNamespace(url=url.replace('/wday/asset/','/wday/cxs/'),method='GET',resource_type=resource_type))
     assert not asset_read('ntst.wd1.myworkdayjobs.com',SimpleNamespace(url=url.replace('www.myworkdaycdn.com','www.myworkdaycdn.com.attacker.invalid'),method='GET',resource_type=resource_type))
+
+
+def test_hyphenated_workday_hosts_use_the_underscore_tenant():
+    from hireme.workday_site import site_for_url
+    site=site_for_url('https://sallie-mae.wd5.myworkdayjobs.com/Careers/job/Newark-DE/Software-Engineering-Intern_R26_000688')
+    assert site.tenant=='sallie_mae' and site.host=='sallie-mae.wd5.myworkdayjobs.com'
+
+
+def test_aggregator_title_without_the_official_record_is_not_a_change(posting_page):
+    # The saved title came from a listing site; the API was not read.
+    with pytest.raises(Blocked,match='posting_fetch_failed'):
+        inspect_posting(posting_page,{'url':URL,'title':'Software Engineering Intern'},lambda:None)
+    identity={'requisition_id':'JR12345','title':TITLE}
+    with pytest.raises(Blocked,match='posting_changed_review'):
+        inspect_posting(posting_page,{'url':URL,'title':'Different job'},lambda:None,identity=identity)
+
+
+def test_denied_workday_record_is_not_public(store):
+    from hireme.workday_browser_posting import verified_posting
+    page=SimpleNamespace(evaluate=lambda *args,**kwargs:{'status':403,'data':None})
+    with pytest.raises(Blocked,match='expired_posting'):
+        verified_posting(page,{'url':URL,'title':TITLE},lambda:None)
