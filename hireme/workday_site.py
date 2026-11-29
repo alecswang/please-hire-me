@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 
+NATIVE_HOST='nvidia.wd5.myworkdayjobs.com'
 HOST=re.compile(r'(?P<tenant>[a-z0-9][a-z0-9-]{0,80})\.(?P<shard>wd\d{1,3})\.myworkdayjobs\.com')
 
 
@@ -24,16 +25,20 @@ def site_for_url(url):
     if (not match or parsed.scheme!='https' or parsed.port not in (None,443)
             or parsed.username or parsed.password or parsed.query or parsed.fragment):
         raise ValueError('Use an exact public Workday requisition URL')
-    path=re.fullmatch(r'/(?:[a-z]{2}-[A-Z]{2}/)?(?P<site>[A-Za-z0-9_-]{1,100})'
+    path=re.fullmatch(r'/(?:[a-z]{2}-[A-Za-z]{2}/)?(?P<site>[A-Za-z0-9_-]{1,100})'
         r'(?P<posting>/job/[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+)',parsed.path)
     if not path or any(segment in {'.','..'} for segment in parsed.path.split('/')):
         raise ValueError('Use an exact public Workday requisition URL')
     from .portals import WORKDAY
     configured=next((row for row in WORKDAY if row[4]==parsed.hostname),None)
-    if configured and path['site']!=configured[3]:raise ValueError('The Workday career site does not match its configured employer')
+    site=path['site']
+    if configured and site.casefold()==configured[3].casefold():site=configured[3]
+    elif configured and parsed.hostname==NATIVE_HOST:
+        # The reviewed native controller is bound to its one career site.
+        raise ValueError('The Workday career site does not match its configured employer')
     # Hostnames cannot carry underscores, so Workday writes a tenant such as
     # sallie_mae as sallie-mae in its host; its API paths use the tenant id.
-    return WorkdaySite(parsed.hostname,match['tenant'].replace('-','_'),match['shard'],path['site'],path['posting'])
+    return WorkdaySite(parsed.hostname,match['tenant'].replace('-','_'),match['shard'],site,path['posting'])
 
 
 def is_workday_url(url):

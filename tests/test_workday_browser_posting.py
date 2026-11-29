@@ -176,3 +176,14 @@ def test_denied_workday_record_is_not_public(store):
     page=SimpleNamespace(evaluate=lambda *args,**kwargs:{'status':403,'data':None})
     with pytest.raises(Blocked,match='expired_posting'):
         verified_posting(page,{'url':URL,'title':TITLE},lambda:None)
+
+
+def test_configured_employers_other_public_sites_and_locale_case():
+    from hireme.workday_site import site_for_url
+    internships=site_for_url('https://salesforce.wd12.myworkdayjobs.com/Futureforce_Internships/job/California---San-Francisco/Summer-2027-Intern---Software-Engineer_JR340771')
+    assert internships.site=='Futureforce_Internships'
+    intel=site_for_url('https://intel.wd1.myworkdayjobs.com/en-us/external/job/US-Oregon-Hillsboro/Software-Engineering---Intern--Graduate_JR0286836')
+    assert intel.site=='External'
+    # The reviewed native controller stays bound to its own career site.
+    with pytest.raises(ValueError):
+        site_for_url('https://nvidia.wd5.myworkdayjobs.com/Other_Site/job/US-CA-Santa-Clara/Synthetic_JR12345')
