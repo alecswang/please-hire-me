@@ -108,7 +108,7 @@ def validate_settings(changes: dict, current: dict | None = None) -> dict:
     if s['deployment'] not in ('local','pi'):raise ValueError('Choose local or pi')
     import re
     if not isinstance(s['provider_model'],str) or (s['provider_model'] and not re.fullmatch(r'[A-Za-z0-9._:/-]{1,100}',s['provider_model'])):raise ValueError('Invalid model identifier')
-    for key,ceiling in [('max_attempts_per_cycle',50),('max_model_requests_per_cycle',200),('max_model_requests_per_day',500),('max_output_tokens',8000)]:
+    for key,ceiling in [('max_attempts_per_cycle',50),('max_model_requests_per_cycle',400),('max_model_requests_per_day',2000),('max_output_tokens',8000)]:
         if type(s[key]) is not int or not 1<=s[key]<=ceiling:raise ValueError('Invalid '+key)
     if s['max_model_requests_per_cycle']>s['max_model_requests_per_day']:raise ValueError('Cycle model limit exceeds daily limit')
     for key in ("max_per_company", "company_cooldown_days"):
@@ -203,6 +203,7 @@ FACTS = {
     "internship_start": "Available internship start (YYYY-MM-DD)",
     "internship_end": "Available internship end (YYYY-MM-DD)",
     "active_top_secret": "Currently hold active US Top Secret clearance (Yes / No)",
+    "clearance_eligible": "Eligible to obtain and maintain a US government security clearance (Yes / No)",
     "professional_years": "Years of qualifying professional experience",
     "skills": "Verified skills (comma separated)", "race": "Race / ethnicity answer",
     "gender": "Gender answer", "pronouns": "Pronouns answer", "veteran": "Veteran status answer", "disability": "Disability answer",
@@ -251,6 +252,7 @@ BOOLEANS |= {'over_18','nights_weekends','robots_experience','humanoids_experien
 BOOLEANS |= {'finra_registered','securities_licenses'}
 BOOLEANS |= {'active_top_secret'}
 BOOLEANS |= {'standard_application_acknowledgment','advertised_work_schedule','advertised_internship_dates'}
+BOOLEANS |= {'clearance_eligible'}
 BOOLEANS |= {'accept_employer_application_terms','customer_or_business_development_experience','employment_restrictions'}
 BOOLEANS |= {'outstanding_offers','women_program_interest','ip_assignment_obligations'}
 

@@ -55,7 +55,7 @@ ELIGIBILITY_INPUTS = {
     'degree_requirement_review': ({'degree'},set()),
     'sponsorship_mismatch': ({'needs_sponsorship'},set()),
     'citizenship_mismatch': ({'us_person'},set()),
-    'citizenship_or_clearance_review': ({'citizenship','us_person'},set()),
+    'citizenship_or_clearance_review': ({'citizenship','us_person','clearance_eligible'},set()),
     'graduation_mismatch': ({'graduation'},set()),
     'graduation_window_review': ({'graduation'},set()),
     'start_window_mismatch': ({'earliest_start','latest_start','fulltime_start','internship_start','internship_end'},set()),
@@ -234,6 +234,11 @@ def dependency(store, job, kind, reason=None, *, legacy_information=False, infor
         from .ats_adapters import GreenhouseAdapter
         from .posting_inspection import greenhouse_discovery_read
         if greenhouse_discovery_read(posting):data['greenhouse_posting_read']=GreenhouseAdapter.discovered_posting_version
+        if posting.get('host')=='jobs.ashbyhq.com':
+            # Holds from before the official board decided closed and unreadable
+            # postings are rechecked once under the current listing rules.
+            from .ats_adapters import AshbyPostingAdapter
+            data['ashby_listing']=AshbyPostingAdapter.listing_version
     if reason=='form_changed':
         # A repaired snapshot can reassess previously changed forms. Existing
         # uncertain submissions and draft writes remain excluded by ready().
@@ -446,7 +451,7 @@ def ready(store, job, at=None, ashby_snapshot=None, *, selected_live=False):
             if (not isinstance(evidence,dict) or evidence.get('stage')!='screening'
                     or store.db.execute("SELECT 1 FROM application_records WHERE job_id=? AND state!='prepared' LIMIT 1",(job['id'],)).fetchone()):
                 return False
-            from .policy import EMPLOYER_TIMELINE,eligible
+            from .policy import eligible,explained_written_years
             saved=store.db.execute('SELECT payload FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if not saved:return False
             try:posting=json.loads(saved['payload'])
@@ -454,7 +459,7 @@ def ready(store, job, at=None, ashby_snapshot=None, *, selected_live=False):
             if (not isinstance(posting,dict) or not isinstance(posting.get('description'),str)
                     or {k:v for k,v in posting.items() if k!='_listing_hash'}
                        != {k:v for k,v in job.items() if k!='_listing_hash'}
-                    or not EMPLOYER_TIMELINE.search(posting['description'])):
+                    or not explained_written_years(posting['description'],store.facts())):
                 return False
             try:eligible(posting,store.settings(),store.facts())
             except (Blocked,TypeError,ValueError,KeyError,AttributeError):return False

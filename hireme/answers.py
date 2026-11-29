@@ -10,7 +10,7 @@ from .field_context import (APPLICANT_VIDEO_LINK, DESIRED_TOTAL_COMPENSATION, EM
 from .answer_context import GENERIC_WORK_COUNTRY, employment_country_question, work_country_location, us_city_location
 
 # Bump when deterministic resolution changes so unattempted holds can recheck.
-AUTOMATIC_ANSWER_VERSION = 42
+AUTOMATIC_ANSWER_VERSION = 43
 PRIMARY_WORK_LOCATION = re.compile(r'where will you primarily be working from if hired[? *]*', re.I)
 INDUSTRY_YEARS_QUESTION = re.compile(r'how many years of industry experience do you have[? *]*', re.I)
 WRITING_SOURCE_VERSION = 4
@@ -29,6 +29,7 @@ RULES = [
     (r"^state\*?$", "state"), (r"^(zip|zip code|postal code)\*?$", "postal_code"),
     (r"^(street address|address line 1)\*?$", "street"), (r"^country( of residence)?\*?$", "country"),
     (r"^linkedin( profile)?( url| link)?\*?$", "linkedin"), (r"^github( profile)?( url| link)?\*?$", "github"),
+    (r"^(?:what is )?your github (?:username|user name|handle)\??\*?$", "github"),
     (r"^(website|personal website|portfolio)( url| link)?\*?$", "website"),
     (r"^(school|university|college|school name|university name|school (?:or|/) university|college\s*/\s*university|university\s*/\s*college)\*?$", "school"),
     (r"^(major|field of study|discipline|discipline\s*/\s*field of study)\*?$", "major"), (r"^(cumulative )?gpa\*?$", "gpa"),
@@ -159,8 +160,13 @@ def field_key(label):
                             r' if yes,? please share the deadline date and any relevant context\.?',label)):
         return 'outstanding_offers'
     if re.fullmatch(r"are you interested in (?:our |the )?women[’']?s [\w .-]{0,40}program",label):return 'women_program_interest'
+    if re.fullmatch(r'are you (?:eligible|able) to obtain(?: and maintain)? an? (?:u\.?s\.? |united states )?(?:government |security |federal )*clearance'
+                    r'(?: \(requires u\.?s\.? citizenship\))?',label):return 'clearance_eligible'
     if re.fullmatch(r'(?:do you (?:currently )?(?:hold|possess)|have you got) an? active (?:u\.?s\.? |united states )?top secret security clearance',label):return 'active_top_secret'
     if re.fullmatch(r'(?:ideal start date(?: in office)?|(?:available )?internship start date)',label):return 'internship_start'
+    if (re.fullmatch(r'(?:what is your |your )?(?:earliest preferred|ideal|preferred) start[- ]date(?: if (?:hired|offered (?:a|the) (?:position|role)))?',label)
+            or re.fullmatch(r'if offered (?:a|the) (?:position|role),? what is your (?:ideal|earliest|preferred) start[- ]date',label)):
+        return 'internship_start'
     if re.fullmatch(r'(?:ideal end date|(?:available )?internship end date)',label):return 'internship_end'
     if re.fullmatch(r'(?:sat (?:total )?score|provide your best result on sat|what (?:is|was) your sat (?:total )?score)',label):return 'sat_score'
     if re.fullmatch(r'(?:sat superscore|what (?:is|was) your sat superscore)',label):return 'sat_superscore'
@@ -185,6 +191,8 @@ def field_key(label):
     if re.fullmatch(r'(?:earliest (?:available )?start(?: date)?|available start date|start date availability)',label):return 'earliest_start'
     if re.fullmatch(r'what is the earliest date you are available to start (?:this|the) (?:position|role|job)',label):return 'earliest_start'
     if re.search(r'\bhigh school\b',label):
+        # "Month and year" asks for the confirmed month, not only its year.
+        if re.search(r'graduat',label) and re.search(r'\bmonth\b',label) and re.search(r'\byear\b',label):return 'high_school_graduation'
         if re.search(r'graduat',label) and re.search(r'\byear\b',label):return 'high_school_graduation_year'
         if re.fullmatch(r'when did you graduate from high school|high school graduation(?: date)?',label):return 'high_school_graduation'
         return 'high_school' if not re.search(r'gpa|grade|year|date|graduat|degree|diploma',label) else None
@@ -198,7 +206,7 @@ def field_key(label):
             or PRIMARY_WORK_LOCATION.fullmatch(label)):
         return 'location'
     if re.fullmatch(r'(?:please )?(?:select|indicate|enter) the country where you (?:currently )?(?:reside|live)\.?',label):return 'country'
-    if re.fullmatch(r'(?:what are your )?(?:personal )?pronouns?',label):return 'pronouns'
+    if re.fullmatch(r'(?:what are your |your )?(?:personal |preferred )?pronouns?|what pronouns do you (?:use|prefer|go by)',label):return 'pronouns'
     if re.fullmatch(r'we care about addressing everyone correctly\. add your personal pronouns below to share with the hiring team\.',label):return 'pronouns'
     # Applicants often misspell it "pronounciation"; it is never the pronouns question.
     if re.fullmatch(r'(?:(?:your |legal |preferred )?name )?prono?unciation(?: of your name)?|(?:how (?:do|should) (?:we|you|i) (?:pronounce|say) your name)',label):return 'name_pronunciation'
@@ -230,7 +238,10 @@ def field_key(label):
     if re.search(r'(?:will|do).*(?:require|need).*sponsor|(?:require|need).*employment visa',label):return 'needs_sponsorship'
     if re.search(r'(?:authorized|eligible|authorization).*(?:work|employment).*(?:united states|u\.s\.|\bus\b)',label):return 'work_authorized_us'
     if re.search(r'currently located.*(?:office|on.site|in.person)',label):return None
-    if re.search(r'(?:open|willing|comfortable).*(?:in.person|on.site|in office)|^i understand that this position requires me to work on.site|(?:can|able to).*work (?:from|at|in).*(?:office|headquarters|\bhq\b)',label):return 'onsite'
+    if (re.search(r'\b(?:office|on.?site|in.person|hybrid|headquarters|hq)\b',label)
+            and re.search(r'\b(?:are you|is that|is this) (?:ok|okay|fine|comfortable) with (?:this|that|the) (?:requirement|arrangement|schedule|expectation)',label)):
+        return 'onsite'
+    if re.search(r'(?:open|willing|comfortable).*(?:in.person|on.?site|in office)|^i understand that this position requires me to work on.site|(?:can|able to).*work (?:from|at|in).*(?:office|headquarters|\bhq\b)',label):return 'onsite'
     if 'office' in label and re.search(r'willing and able to accommodate this work environment',label):return 'onsite'
     return None
 
@@ -338,17 +349,48 @@ def _option_value(key, value, options, context=None):
             start=f'{first_year or last_year}-{months[first.casefold()]:02d}';end=f'{last_year}-{months[last.casefold()]:02d}'
             if start<=end and start<=value<=end:ranges.append(option)
         if len(ranges)==1:return ranges[0]
+    if key in {'high_school_graduation','graduation'} and re.fullmatch(r'\d{4}-\d{2}',value):
+        # Season buckets ("Spring/Summer 2025") and bare years ("2025").
+        year,month=int(value[:4]),int(value[5:])
+        seasons={'spring':{3,4,5},'summer':{6,7,8},'fall':{9,10,11},'autumn':{9,10,11},'winter':{12,1,2}}
+        bucketed=[]
+        for option in options:
+            bucket=re.fullmatch(r'((?:spring|summer|fall|autumn|winter)(?:\s*/\s*(?:spring|summer|fall|autumn|winter))*)\s+(\d{4})',option.strip(),re.I)
+            if bucket and int(bucket[2])==year and any(month in seasons[s.strip().casefold()] for s in bucket[1].split('/')):
+                bucketed.append(option)
+        if len(bucketed)==1:return bucketed[0]
+        if key=='high_school_graduation':
+            years=[o for o in options if o.strip()==str(year)]
+            if len(years)==1:return years[0]
     allowed={normalize(value)}|aliases.get(key,{}).get(normalize(value),set())
     if value in ('Yes','No'):
         matches=[x for x in options if normalize(x) in allowed]
         if not matches and key=='worked_outside_resume' and value=='No':
             from .util import company_normalizer
-            company=company_normalizer({})((context or {}).get('company',''))
+            normal=company_normalizer({})
+            company=normal((context or {}).get('company',''))
+            mentioned=lambda name:employer_mentioned(name,(context or {}).get('company',''))
+            prior=(context or {}).get('_prior_employers')
+            def names_employer(text):
+                # "SpaceXSI, SpaceX, xAI, X, or Twitter": the employer must be
+                # listed and no listed organization may be a prior employer.
+                names=[n.strip(' .') for n in re.split(r',|\bor\b|\band\b|/',text) if n.strip(' .')]
+                # Every part must be an organization name, not a further claim.
+                if not all(re.fullmatch(r"[a-z]{0,2}[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,3}",n) for n in names):return False
+                if not any(normal(n)==company or mentioned(n) for n in names):return False
+                if len(names)>1 and prior is None:return False
+                compact=lambda v:re.sub(r'[^a-z0-9]','',v.casefold())
+                return not any(compact(n) and any(compact(n)==compact(p) or len(compact(n))>=4 and compact(p).startswith(compact(n))
+                                                  for p in prior or ()) for n in names)
             matches=[]
             for option in options:
-                statement=re.fullmatch(r'I have (?:not previously been employed|never worked)(?: (?:at|for) (.+))?',option,re.I)
-                if statement and (not statement[1] or statement[1].casefold() in {'here','this company'}
-                                  or company and company_normalizer({})(statement[1])==company):matches.append(option)
+                statement=re.fullmatch(r'(?:No[,.]?\s*)?I have (?:not previously been employed|never (?:worked|been employed))(?: (?:at|for|with|by) (.+?))?\.?',option.strip(),re.I)
+                never=re.fullmatch(r'(?:No[,.]?\s*)?(?:I have )?never been (?:a contractor or an employee|an employee or (?:a )?contractor|'
+                                   r'(?:an? )?(?:employee|contractor|intern)(?:,? (?:or|nor) (?:an? )?(?:employee|contractor|intern))*)'
+                                   r'(?: (?:at|for|with|of) (.+?))?\.?',option.strip(),re.I)
+                statement=statement or never
+                if statement and (not statement[1] or statement[1].casefold() in {'here','this company','us'}
+                                  or company and normal(statement[1])==company or names_employer(statement[1])):matches.append(option)
     else:matches=[x for x in options if normalize(x) in allowed]
     if not matches and key in {'school','major','degree'}:matches=[x for x in options if normalize(x)=='other']
     if len(matches)>1 and key in {'school','degree'} and len(set(matches))==len(matches):
@@ -472,6 +514,11 @@ def _discovery_answer(label, options, context):
         matches=[x for x in options if normal(x)==candidate]
         if len(matches)==1:return {'value':matches[0],'provenance':{'job_source':source}}
     if len(unions)==1:return {'value':unions[0],'provenance':{'job_source':source}}
+    if source.startswith(('gh:','ash:','lv:')):
+        # No website or "other" choice: an ATS-hosted employer board is a job board.
+        for candidate in ('otherjobboard','jobboard','onlinejobboard','searchingajobboardother','jobboardother'):
+            matches=[x for x in options if normal(x)==candidate]
+            if len(matches)==1:return {'value':matches[0],'provenance':{'job_source':source,'ats_job_board':True}}
     return None
 
 
@@ -1030,7 +1077,7 @@ def _fits_writing_limits(value, field, context=None):
 def _compatible_binding(key, label):
     if key in {'customer_or_business_development_experience','employment_restrictions','outstanding_offers','women_program_interest','ip_assignment_obligations'}:
         return field_key(label)==key
-    if key in {'active_top_secret','internship_start','internship_end','sat_score','sat_superscore','high_school_graduation','over_18'}:
+    if key in {'active_top_secret','clearance_eligible','internship_start','internship_end','sat_score','sat_superscore','high_school_graduation','over_18'}:
         return field_key(label)==key
     if key in {'college_start','graduation'} and field_key(label)==key:return True
     terms={
@@ -1054,7 +1101,7 @@ def _compatible_binding(key, label):
         'veteran':r'veteran|military', 'disability':r'disabil', 'salary':r'salary|compensation|pay expect|hourly (?:rate|pay)',
         'notice_period':r'notice', 'relocate':r'relocat',
         'summer_2027_relocate':r'relocat', 'summer_2027_available':r'availab|commit',
-        'worked_outside_resume':r'work|employ', 'contacts_outside_resume':r'contact|know anyone|family|relative|related to|referred|spouse|partner',
+        'worked_outside_resume':r'work|employ|perform services|provide services', 'contacts_outside_resume':r'contact|know anyone|family|relative|related to|referred|spouse|partner',
         'needs_sponsorship':r'sponsor|visa|immigration|h.?1b',
         'work_authorized_us':r'authoriz|eligible to work|work permit|legally.*work|right.*work',
         'unrestricted_authorization':r'authoriz|work permit|legally.*work|right.*work',
@@ -1228,22 +1275,72 @@ def _workday_former_employee(label):
     return bool(re.fullmatch(r'Are you a former Employee\s*/\s*Contractor\?',label.strip().rstrip(' *✱'),re.I))
 
 
+# Board slugs append corporate words to the brand an employer uses in its own
+# questions: "lucidmotors" asks about "Lucid", "akunacapital" about "Akuna".
+SLUG_SUFFIXES=sorted(('inc','corp','corporation','co','company','llc','ltd','motors','capital','management','technologies',
+    'technology','tech','labs','lab','ai','hq','careers','jobs','group','systems','robotics','health','software',
+    'industries','campus','university','recruiting','external','students','global','holdings','partners','automation',
+    'operations','therapeutics','energy','aerospace','future','us'),key=len,reverse=True)
+
+
+def employer_aliases(company):
+    """Proper nouns in a question that can only name this employer's brand."""
+    compact=re.sub(r'[^a-z0-9]','',(company or '').casefold())
+    def suffixes_only(rest):
+        while rest:
+            step=next((s for s in SLUG_SUFFIXES if rest.startswith(s)),None)
+            if not step:return False
+            rest=rest[len(step):]
+        return True
+    def aliases(label):
+        found=set()
+        for word in re.findall(r'\b[A-Za-z][A-Za-z0-9]{3,}\b',label):
+            folded=word.casefold()
+            if word[0].isupper() and compact.startswith(folded) and folded!=compact and suffixes_only(compact[len(folded):]):
+                found.add(folded)
+        return found
+    return aliases
+
+
+def employer_mentioned(label,company):
+    """True when the question names this employer, its brand, or addresses "us"."""
+    compact=re.sub(r'[^a-z0-9]','',(company or '').casefold())
+    if not compact:return False
+    if re.search(r'(?<![a-z0-9])'+r'[^a-z0-9]*'.join(map(re.escape,compact))+r'(?![a-z0-9])',label.casefold()):return True
+    return bool(employer_aliases(company)(label))
+
+
+def _prior_employer_names(store):
+    """Every organization the applicant's settings, history or résumé names."""
+    from .history_import import candidates
+    names=set(store.settings()['prior_employers'])
+    names.update(entry['values']['organization'] for entry in store.history_entries('employment',confirmed_only=False))
+    _,resume_text=_resume_evidence(store)
+    names.update(row['values']['organization'] for row in candidates(resume_text.splitlines())
+                 if row['kind']=='employment' and row['values'].get('organization'))
+    return sorted(n for n in names if n)
+
+
 def _employer_scope(store,host,label,context,key):
     employer=host.split('|',1)[1] if '|' in host else store.company(context['company']) if context.get('company') else None
     prior={store.company(x) for x in store.settings()['prior_employers']}
     prior.update(store.company(entry['values']['organization']) for entry in store.history_entries('employment'))
     pattern=r'[^a-z0-9]*'.join(re.escape(char) for char in employer or '')
+    brands=employer_aliases(context.get('company','') or employer or '')(label)
+    us=bool(employer and re.search(r'\b(?:with|for|at|by) us\b',label,re.I))
     verified_workday=(key=='worked_outside_resume' and employer and _workday_former_employee(label)
                       and context.get('host','').endswith('.myworkdayjobs.com')
                       and context.get('_workday_public_identity',{}).get('requisition_id'))
     named=bool(verified_workday or employer and (re.search(r'\b(?:this|your|the) (?:company|organization)\b|\b(?:work(?:ed|ing)?|employed) here\b',label,re.I)
-                             or re.search(r'(?<![a-z0-9])'+pattern+r'(?![a-z0-9])',label.casefold())))
+                             or re.search(r'(?<![a-z0-9])'+pattern+r'(?![a-z0-9])',label.casefold()) or brands or us))
     words=re.findall(r'[a-z0-9]+',context.get('company','').casefold())
     short=words[0] if words and len(words[0])>=4 and words[0] not in {'software','university','research','group','technologies','capital'} else None
     if short and re.search(r'(?<![a-z0-9])'+re.escape(short)+r'(?![a-z0-9])',label.casefold()):named=True
     if named and key=='worked_outside_resume' and not verified_workday:
-        targets='|'.join((pattern,re.escape(short) if short else pattern,r'(?:this|your|the) (?:company|organization)'))
-        direct=r'\b(?:work(?:ed|ing)?\s+(?:at|for|with)|employ(?:ed|ment)\s+(?:at|by|with))\s+(?:'+targets+r')(?![a-z0-9])'
+        targets='|'.join((pattern,re.escape(short) if short else pattern,r'(?:this|your|the) (?:company|organization)',
+                          *map(re.escape,brands),*(['us'] if us else [])))
+        direct=(r'\b(?:work(?:ed|ing)?\s+(?:at|for|with)|employ(?:ed|ment)\s+(?:at|by|with)|'
+                r'(?:perform(?:ed|ing)?|provid(?:e|ed|ing))\s+services\s+(?:for|to))\s+(?:'+targets+r')(?![a-z0-9])')
         named=bool(re.search(direct,label,re.I) or re.search(r'\b(?:work(?:ed|ing)?|employed) here\b',label,re.I))
     if named and employer not in prior:
         from .history_import import candidates
@@ -1252,7 +1349,8 @@ def _employer_scope(store,host,label,context,key):
         _,resume_text=_resume_evidence(store)
         prior.update(store.company(row['values']['organization']) for row in candidates(resume_text.splitlines())
                      if row['kind']=='employment' and row['values'].get('organization'))
-    return named,employer in prior or bool(short and any(p.startswith(short) for p in prior))
+    return named,(employer in prior or bool(short and any(p.startswith(short) for p in prior))
+                  or any(p.startswith(brand) for brand in brands for p in prior))
 
 
 def _employer_history_key(label):
@@ -1261,7 +1359,8 @@ def _employer_history_key(label):
                  r'government|military|procurement|publicly[- ]funded|state[- ]owned|auditor)\b',label,re.I):
         return None
     if _workday_former_employee(label):return 'worked_outside_resume'
-    if re.search(r'\b(?:previously|ever|before).{0,25}(?:work|employ)|(?:work|employ).{0,65}(?:previously|before|in the past|contractor)', label,re.I):
+    if re.search(r'\b(?:previously|ever|before).{0,25}(?:work|employ)|(?:work|employ).{0,65}(?:previously|before|in the past|contractor)|'
+                 r'\b(?:previously|ever|before).{0,40}\b(?:engaged|contracted|hired) to (?:perform|provide) services\b', label,re.I):
         if not re.search(r'\b(?:you or|family|relative|friend|for other|another|outside)\b',label,re.I):
             return 'worked_outside_resume'
     if re.search(r'(?:know anyone|family|friends?|spouse|partner|relative|related to|referred (?:to this role |for this role )?by).{0,70}(?:company|work|employ)|(?:know anyone|personal contacts)',label,re.I):
@@ -1508,7 +1607,8 @@ def _prior_company_application(store, field, context):
     if not match or not company or not context.get('id'):return None
     named=store.company(match['company'].strip(' .'))
     own=store.company(company)
-    if named!=own and not re.search(r'\b'+re.escape(company.split()[0])+r'\b',match['company'],re.I):return None
+    if (named!=own and not re.search(r'\b'+re.escape(company.split()[0])+r'\b',match['company'],re.I)
+            and not employer_mentioned(match['company'],company)):return None
     options=field.get('options') or []
     yes=[o for o in options if o.strip().casefold()=='yes'];no=[o for o in options if o.strip().casefold()=='no']
     if len(yes)!=1 or len(no)!=1:return None
@@ -1544,6 +1644,7 @@ def resolve(store, host, field, provider=None, context=None):
     context['max_sentences']=_sentence_cap(field,context)
     context['single_line']=field.get('type')=='text'
     context['field_context']=field_context(host,field,context)
+    from .history_answers import derived_answer as history_derived_answer
     from .application_preferences import (advertised_date_answers, advertised_schedule, advised_technical_preference,
                                           employer_application_terms, employer_relationship_disclosure,
                                           fixed_summer_program_dates,
@@ -1620,7 +1721,8 @@ def resolve(store, host, field, provider=None, context=None):
                   or _employer_visa_fact_answer(store,field,context)
                   or _phone_country_answer(store,field) or _employer_authorization_support(store,field,context)
                   or _us_eeo_ethnicity(store,field,context)
-                  or _prior_company_application(store,field,context))
+                  or _prior_company_application(store,field,context)
+                  or history_derived_answer(store,field,context))
         if ordinary:
             if ordinary['provenance'].get('application_preference'):
                 if not _fits_writing_limits(ordinary['value'],field,context):raise Blocked('answer_too_long',label)
@@ -1875,7 +1977,9 @@ def resolve(store, host, field, provider=None, context=None):
         # Exact choices for a question that states how many it wants.
         if not _listed_answer(field,value):raise Blocked('option_mismatch',label)
     elif field.get('type') in ('radio','select','combobox','checkbox','checkbox-group','yesno') and options:
-        try:value=_option_value(key,value,options,context)
+        option_context=({**context,'_prior_employers':_prior_employer_names(store)}
+                        if key=='worked_outside_resume' and value=='No' else context)
+        try:value=_option_value(key,value,options,option_context)
         except Blocked:
             # A reviewed wording translation can reuse a deterministically
             # matched fact. Protected questions never reach the fact planner.

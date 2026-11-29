@@ -53,7 +53,7 @@ def employer_application_terms(field, job, facts):
     if re.search(r'\b(?:marketing|promotional|newsletter|job alerts?|SMS|text messages?)\b',label,re.I):
         return None
     affirmative = (
-        r'(?:yes|accept|agree|acknowledge|consent|i do)(?:[.!])?|'
+        r'(?:yes|accept(?:ed)?|agree[d]?|acknowledged?|consent|confirm(?:ed)?|i do)(?:[.!])?|'
         r'(?:yes\s*[,–-]\s*)?I (?:(?:have )?read(?:,\s*(?:and )?understand,?)?\s+and\s+)?'
         r'(?:accept|agree|acknowledge|consent|confirm|certify|attest)\b[\s\S]{0,600}'
     )

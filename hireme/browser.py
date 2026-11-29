@@ -250,7 +250,10 @@ _DOCUMENT_REQUEST=re.compile(
     r'(?:(?:please\s+)?(?:upload|attach|provide|submit)\s+)?'
     r'(?:(?:a|an|the|your|copy|of|most\s+recent|latest|current|official|unofficial|academic|college|university)\s+)*'
     r'(?:(?:(?:undergraduate|graduate)\s+)?transcripts?|resumes?(?:\s*(?:/|or)\s*cvs?)?|cvs?(?:\s*(?:/|or)\s*resumes?)?|cover[\s_-]*letters?)'
-    r'(?:\s*\((?:pdf|pdf only|required)\))?',re.I)
+    r'(?:\s*\((?:pdf|pdf only|required|unofficial(?: (?:copies |transcripts? )?(?:is|are) (?:fine|acceptable|ok(?:ay)?))?)\))?'
+    # "If your school does not provide this, please upload a document stating your cumulative GPA."
+    r'(?:\.?\s+If your (?:school|university|college) does not provide (?:this|one|a transcript),? (?:please )?'
+    r'upload a document (?:stating|showing|listing) your (?:cumulative )?GPA)?',re.I)
 
 
 def _document_kind(field):

@@ -175,3 +175,32 @@ def test_posting_divergence_or_invalid_policy_input_does_not_release_hold(store,
     store.db.execute('UPDATE jobs SET payload=? WHERE id=?', (json.dumps(invalid), job['id']))
     assert not ready(store, invalid)
     assert recheck(store, job['id']) == {'ready':False,'reason':'invalid_posting'}
+
+
+@pytest.mark.parametrize('claim', [
+    'The engineers of the mid-1900s put a man on the moon in eight years.',
+    "It's the kind of work you'll still be proud of in ten years from now.",
+    'We started Acme ten years ago because that gap was too large.',
+])
+def test_company_history_and_outlook_years_are_not_requirements(store, job, claim):
+    eligible({**job, 'description': job['description'] + ' ' + claim}, store.settings(), store.facts())
+
+
+@pytest.mark.parametrize('claim', [
+    'You will need three years of experience in two years of projects.',
+    'Candidates must have three years of experience; we were founded ten years ago.',
+])
+def test_explained_years_do_not_hide_a_real_requirement(store, job, claim):
+    with pytest.raises(Blocked, match='ambiguous_experience|experience_mismatch'):
+        eligible({**job, 'description': job['description'] + ' ' + claim}, store.settings(), store.facts())
+
+
+@pytest.mark.parametrize('years,held', [('1', False), ('3', True)])
+def test_upper_bound_experience_uses_the_confirmed_years(store, job, years, held):
+    store.put_facts({'professional_years': years})
+    candidate = {**job, 'description': job['description'] + '\nLess than two years of full-time, relevant work experience'}
+    if held:
+        with pytest.raises(Blocked, match='ambiguous_experience'):
+            eligible(candidate, store.settings(), store.facts())
+    else:
+        eligible(candidate, store.settings(), store.facts())

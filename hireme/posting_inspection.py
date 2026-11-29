@@ -72,6 +72,14 @@ def inspect(store,job):
                     if canonical_url(reader.page.url)!=canonical_url(navigation):raise Blocked('posting_changed_review','The public posting moved to a different destination')
                     view=observe(reader.page);normalize=lambda value:' '.join(value.casefold().split())
                     if normalize(job['title']) not in {normalize(title) for title in view['headings']}:
+                        # The official Ashby board is authoritative: a posting
+                        # it no longer lists has closed, and an unreadable board
+                        # is retried later instead of waiting on a review.
+                        listing=getattr(adapter,'listing',None)
+                        if listing=='absent':
+                            raise Blocked('expired_posting','The employer no longer lists this Ashby posting')
+                        if listing=='unavailable':
+                            raise Blocked('posting_fetch_failed','The official Ashby board was unavailable')
                         raise Blocked('posting_changed_review','The public employer page did not verify the saved title')
                     text=adapter.posting_text(view['text'],page=reader.page)
     if not isinstance(text,str) or not text.strip():raise Blocked('posting_fetch_failed','The public posting body is unavailable')

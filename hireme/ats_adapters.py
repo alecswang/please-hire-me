@@ -127,6 +127,11 @@ class SingleStepAdapter:
         return re.split(r'\bApply for this job\b',text,maxsplit=1,flags=re.I)[0]
 
 class AshbyPostingAdapter(SingleStepAdapter):
+    # 'listed', 'absent' (the official board loaded without this posting) or
+    # 'unavailable' (the board could not be read). Set by public_posting.
+    listing=None
+    listing_version=2
+
     def public_posting(self,job,*,checkpoint=None,deadline=None):
         from .compensation import ashby_base_pay
         from time import monotonic
@@ -140,10 +145,15 @@ class AshbyPostingAdapter(SingleStepAdapter):
             data=Network(deadline=min(deadline or float('inf'),monotonic()+15),checkpoint=checkpoint).json(
                 f'https://api.ashbyhq.com/posting-api/job-board/{tenant}?includeCompensation=true')
         except (URLError,TimeoutError,ValueError):
-            return None
-        if not isinstance(data,dict) or not isinstance(data.get('jobs'),list):return None
+            self.listing='unavailable';return None
+        except Blocked as error:
+            if error.reason!='network_error':raise
+            self.listing='unavailable';return None
+        if not isinstance(data,dict) or not isinstance(data.get('jobs'),list):
+            self.listing='unavailable';return None
         matches=[entry for entry in data['jobs'] if isinstance(entry,dict) and
                  str(entry.get('id','')).casefold()==posting_id]
+        self.listing='listed' if matches else 'absent'
         if not matches:return None
         if len(matches)!=1:raise Blocked('posting_changed_review','Conflicting official Ashby posting records')
         entry=matches[0]

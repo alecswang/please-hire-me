@@ -7,7 +7,7 @@ from .util import Blocked, company_normalizer
 
 # Bump when eligibility semantics change, independently of form/answer mapping.
 ELIGIBILITY_VERSION = 27
-CITIZENSHIP_VERSION = 2
+CITIZENSHIP_VERSION = 3
 SUMMER_SCOPE_VERSION = 13
 LOCATION_POLICY_VERSION = 6
 ROLE_SCOPE_VERSION = 14
@@ -69,6 +69,30 @@ EMPLOYER_TIMELINE=re.compile(
     r"(?:everyone else|(?:our )?competitors|the competition)\b"
     r"|\bSOC\s*2(?:\s+Type\s+[12])?\s+certified\s*\(\s*(?:for\s+)?"
     r"(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+years?\s+(?:running|in a row)\s*\)",re.I)
+_WRITTEN=r"(two|three|four|five|six|seven|eight|nine|ten)"
+WRITTEN_NUMBERS={word:n for n,word in enumerate(('two','three','four','five','six','seven','eight','nine','ten'),2)}
+# Company history and outlook ("founded ten years ago", "proud of in ten years
+# from now", "built planes in eight years") are not applicant requirements.
+NON_REQUIREMENT_YEARS=re.compile(r"\b"+_WRITTEN+r"\s+years?\s+(?:ago|from now)\b|\bin\s+"+_WRITTEN+r"\s+years?\b(?!\s+of\b)",re.I)
+UPPER_BOUND_YEARS=re.compile(r"\b(?:less|fewer) than\s+"+_WRITTEN+r"\s+years?\b",re.I)
+
+
+def explained_written_years(text,facts):
+    """Spans of written-out years that state no unmet applicant requirement."""
+    spans=[m.span() for m in EMPLOYER_TIMELINE.finditer(text)]+[m.span() for m in NON_REQUIREMENT_YEARS.finditer(text)]
+    try:years=float(facts.get('professional_years',{}).get('value',''))
+    except (TypeError,ValueError):years=None
+    if years is not None:
+        # "Less than two years of experience" is met by a confirmed lower count.
+        spans+=[m.span() for m in UPPER_BOUND_YEARS.finditer(text) if years<WRITTEN_NUMBERS[m[1].casefold()]]
+    return spans
+
+
+ACTIVE_CLEARANCE=re.compile(
+    r"\b(?:active|current|existing|interim|hold(?:s|ing)?|possess(?:es|ing)?|have|has)\s+(?:an?\s+)?(?:active\s+)?"
+    r"(?:(?:u\.?s\.?|government|security|secret|top secret|ts(?:/sci)?|sci|dod|doe|q|l)\s*[/-]?\s*)*clearances?\b(?!\s+eligib)",re.I)
+
+
 GRAD=re.compile(r"(?:graduat\w*.{0,35}(?:between|from)\s+)(\d{4})(?:.{0,20}(?:and|to|[-–])\s*)(\d{4})",re.I)
 NO_SPONSOR=re.compile(r"(?:do(?:es)? not|cannot|can.t|will not|unable to|not (?:available|offered)).{0,35}sponsor|sponsorship.{0,30}(?:not (?:available|offered)|unavailable)|without.{0,15}sponsorship",re.I)
 CITIZEN=re.compile(r"(?:must be|requires?|only|limited to).{0,25}(?:us citizen|u\.s\. citizen|us person|u\.s\. person)|(?:us citizen|u\.s\. citizen|us person).{0,25}(?:required|only)|\bitar\b|(?:active|must have|requires?).{0,20}security clearance",re.I)
@@ -658,7 +682,7 @@ def eligible(job,s,facts):
     if matches: required=max([required or 0,*matches])
     allowed=min(s["max_years_required"],float(facts.get("professional_years",{}).get("value","0")))
     if required is not None and required>allowed: raise Blocked("experience_mismatch")
-    milestones=[m.span() for m in EMPLOYER_TIMELINE.finditer(experience_text)]
+    milestones=explained_written_years(experience_text,facts)
     if (_additional_applicant_experience(experience_text)
             or any(not any(start<=m.start() and m.end()<=end for start,end in milestones)
                    for m in WRITTEN_YEARS.finditer(experience_text))):
@@ -669,7 +693,11 @@ def eligible(job,s,facts):
         if facts.get("us_person",{}).get("value")!="Yes": raise Blocked("citizenship_mismatch")
         citizenship=re.sub(r'[^a-z]','',facts.get('citizenship',{}).get('value','').casefold())
         confirmed_us=citizenship in {'us','usa','unitedstates','unitedstatesofamerica','uscitizen','unitedstatescitizen','citizenoftheunitedstates','americancitizen'}
-        if re.search(r'\bclearance\b',desc,re.I) or US_CITIZEN_GATE.search(desc) and not confirmed_us:
+        # A confirmed US citizen who confirmed clearance eligibility meets an
+        # "obtain"/"eligibility" requirement, never one for a clearance held now.
+        eligible_for_clearance=(confirmed_us and facts.get('clearance_eligible',{}).get('value')=='Yes'
+                                and not ACTIVE_CLEARANCE.search(desc))
+        if re.search(r'\bclearance\b',desc,re.I) and not eligible_for_clearance or US_CITIZEN_GATE.search(desc) and not confirmed_us:
             raise Blocked("citizenship_or_clearance_review")
     grad=facts.get("graduation",{}).get("value","")
     from .graduation import required

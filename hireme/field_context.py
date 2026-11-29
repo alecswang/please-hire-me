@@ -253,6 +253,10 @@ def present(key, value, field):
             return ('Spring' if int(month) <= 5 else 'Summer' if int(month) <= 8 else 'Fall') + ' ' + year
         if text: return f'{calendar.month_name[int(month)]} {year}'
     if key == 'gpa' and field.get('type') == 'number': return value.split('/', 1)[0].strip()
+    if key == 'github' and re.search(r'\b(?:user ?name|handle)\b', label):
+        handle = re.fullmatch(r'(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/?', value.strip())
+        if not handle: raise Blocked('missing_fact', field['label'])
+        return handle[1]
     if key == 'phone' and re.search(r'(?:country|dial|calling).*(?:code)|country.*phone', label):
         # +1 is a calling code shared by multiple countries, never a country answer.
         if re.fullmatch(r'\+?1\d{10}', re.sub(r'[ ()-]', '', value)): return '+1'
