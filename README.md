@@ -1,7 +1,5 @@
 # HireMeMaybe
 
-Multi-step applications now have an [adaptive local browser executor](docs/ats-reliability.md): it observes the current screen, fills confirmed answers, verifies uploads, saves steps and checks the final receipt. It covers fresh Workday postings and supported ATS fallbacks without attaching to your personal browser. Enable remote draft saves for live multi-step applications; employer sign-in and unknown questions remain visible in the dashboard.
-
 **A self-hosted AI agent that finds jobs, builds tailored applications, submits supported applications, and tracks the results.**
 
 I got tired of applying to the same kinds of jobs, day after day, and entering the same information, application after application.
@@ -56,7 +54,7 @@ For a different private workspace, put the same absolute `--data-dir` before **e
 
 A checkout is code; the private workspace is your applicant identity and history. Move between machines with a [history backup and restore](docs/guide.md#back-up-and-move-your-data), then reconnect credentials on the destination. Use one active worker per applicant.
 
-Applications use isolated browser sessions. The worker executes supported forms through a reviewed native transport or the adaptive UI executor, with approved answers and documents and a matching employer acknowledgement and receipt. Unknown controls or changed questions hold the application before further writes. CAPTCHA handoffs require an opt-in visible session; unsupported forms need manual completion. An uncertain outcome stays protected until independently reconciled. See the [execution evidence and limits](docs/ats-reliability.md).
+Applications use isolated browser sessions. The worker executes supported forms through a reviewed native transport or the [adaptive UI executor](docs/ats-reliability.md), which observes the current screen, fills confirmed answers, verifies uploads, saves steps and checks the final receipt. Every submission needs approved answers and documents and a matching employer acknowledgement and receipt. Unknown controls or changed questions hold the application before further writes. CAPTCHA handoffs require an opt-in visible session; unsupported forms need manual completion. An uncertain outcome stays protected until independently reconciled. See the [execution evidence and limits](docs/ats-reliability.md).
 
 ## Try it without personal data
 
@@ -125,6 +123,16 @@ These commands enable applications at your saved interval; they do not start an 
 
 macOS uses a user LaunchAgent. An interval that divides 24 hours runs at fixed local times and catches up once on wake if the Mac was asleep. Linux uses cron or an existing systemd worker timer. Keep the user session or Linux environment running. Closing the dashboard leaves the schedule active. Use one scheduler per applicant. The `daemon` command can run the worker in the foreground.
 
+### How unattended runs behave
+
+- **Scope:** an ATS joins automatic submission only after one verified native submission on it (`hireme rollout restricted`). Ashby and Greenhouse are the usual starting point; Workday and Lever each need one controlled single-posting run (`hireme rollout controlled`, then `hireme run --no-discovery --job-id …`). See the [ATS expansion plan](docs/ats-expansion-plan.md).
+- **Limits:** the restricted stage allows up to 10 confirmed submissions and 20 attempts per cycle, and 100 per day. Your saved targets, company limits and model-request allowances apply within those.
+- **Uncertain outcomes:** an unverified result, such as a CAPTCHA after the final click, holds only that posting and is never retried automatically. Three in a row on one ATS pause that ATS for the rest of the cycle.
+- **One role, one application:** the same role listed for several offices counts as a single application.
+- **Answers:** the model may answer only from confirmed facts, approved sources and your history. Pay, criminal or debarment disclosures, and statements that you personally wrote the application, always stay with you. Employers that ask for answers written without AI are held for you.
+
+For a stable unattended install, `scripts/deploy_runtime.sh` builds the checkout into a versioned runtime, switches the stable `runtime` link the schedule uses, recommissions the rollout and keeps only the active and previous runtimes.
+
 To pause applications, run `.venv/bin/python -m hireme pause`. To remove automatic runs, also run `.venv/bin/python -m hireme schedule uninstall`. [Scheduling and recovery](docs/guide.md#pause-schedule-and-recover) explains the controls and where to inspect results.
 
 ## Check your application email
@@ -150,7 +158,7 @@ Use **Past applications from email** to scan an employer or build a broader hist
 - **Answers & evidence** joins an attempt's posting identity, exact document references, submission outcome, reviewed recruiting feedback and next action. Export its private JSON record or download the original recorded PDFs. New attempts capture posting identity; older records clearly label unavailable historical context.
 - **Recruiting Insights** in Applications compares reviewed responses by company, exact role title, source and resume PDF. Choose a response window and inspect the attempts behind each metric. Recent or uncertain submissions do not enter mature-response denominators; missing feedback is not a rejection.
 
-The configured release-candidate version is **0.5.0rc17**. Download published candidates from [GitHub Releases](https://github.com/hoverdart/please-hire-me/releases). This candidate adds resume and letter templates with bounded style settings, a measured writing-voice profile, HTML batch reports with delivery reconciliation and a fixture-tested iCIMS entry path; see the [candidate notes](docs/reliability-rc17.md), the [capability matrix](docs/capability-matrix.md) and [release status](docs/public-release.md) for tested scope and remaining limits. Each applicant runs a private local instance.
+The configured release-candidate version is **0.5.0rc17**. Download published candidates from [GitHub Releases](https://github.com/hoverdart/please-hire-me/releases). See the [capability matrix](docs/capability-matrix.md) and [release status](docs/public-release.md) for tested scope and remaining limits. Each applicant runs a private local instance.
 
 ## Guides and development
 

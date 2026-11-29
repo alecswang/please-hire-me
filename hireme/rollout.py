@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from .util import Blocked,atomic_json,now,digest
 
-MAX_DAILY=20
+MAX_DAILY=100
 MAX_CYCLE=10
 MAX_ATTEMPTS=20
 

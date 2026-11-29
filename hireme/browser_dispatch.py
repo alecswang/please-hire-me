@@ -1,7 +1,6 @@
 """Select native transports where operational, otherwise use the application UI."""
 from __future__ import annotations
 
-from .util import Blocked
 
 NATIVE={'jobs.ashbyhq.com','jobs.lever.co','jobs.eu.lever.co','boards.greenhouse.io',
         'job-boards.greenhouse.io','boards.eu.greenhouse.io','job-boards.eu.greenhouse.io'}

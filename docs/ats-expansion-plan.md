@@ -86,8 +86,8 @@ behind it.
 ## Throughput settings (separate from coverage)
 
 - Per cycle: 10 (restricted ceiling `MAX_CYCLE=10`).
-- Per day: 20 (restricted ceiling `MAX_DAILY=20` in `hireme/rollout.py`). At 10 per
-  cycle, the daily cap is reached after two cycles. Raising it means changing
-  the restricted-stage ceiling in code, which is a policy decision.
+- Per day: 100 (restricted ceiling `MAX_DAILY=100` in `hireme/rollout.py`, which is
+  also the settings maximum). With 12 two-hour cycles, 10 per cycle allows 120
+  attempts a day, so the daily cap binds only on a very good day.
 - Same role under several location listings counts as one application
   (`duplicate_role`).

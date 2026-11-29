@@ -170,7 +170,7 @@ def _graduate_requirement(title, description):
         return True
     study=r'(?:enrolled(?:\s+in)?|enrollment\s+in|pursuing|working\s+(?:toward|towards|on)|studying|hold|have|possess)'
     prerequisite=rf'(?:(?:\bmust\s+|\brequired to\s+)(?:(?:be|currently)\s+){{0,2}}{study}\b|\blimited to\b|\bopen only to\b|\bonly\s+(?:accepting|considering)\b)'
-    direct=rf'(?:^|[\n;:])\s*(?:[-*•·]\s*)?(?:currently\s+)?(?:pursuing|enrolled\s+in|working\s+(?:toward|towards|on)|studying)\b'
+    direct=r'(?:^|[\n;:])\s*(?:[-*•·]\s*)?(?:currently\s+)?(?:pursuing|enrolled\s+in|working\s+(?:toward|towards|on)|studying)\b'
     mandatory=rf'(?:{prerequisite}|{direct})[^\n;.!?]{{0,100}}?{graduate}|\bonly\s+(?:current\s+)?{graduate}|{graduate}\s*(?:(?:degree|program)\s*)?(?:is\s+)?(?:required|mandatory)\b|{_student_requirement(graduate)}'
     return any(exclusive(description[max(0,match.start()-30):match.end()+120])
                for match in re.finditer(mandatory,description,re.I))
@@ -622,10 +622,9 @@ def listing_scope(job,s,*,metadata=False):
 
 def eligible(job,s,facts):
     from .posting_inspection import needs_details
-    kind,summer=listing_scope(job,s);internship=kind=='internship'
+    kind,summer=listing_scope(job,s)
     if needs_details(job):raise Blocked('posting_details_required','Read the employer posting before evaluating eligibility and relevance')
     title=job.get("title",""); desc=job.get("description",""); location=job.get("location","")
-    text=title+"\n"+desc
     check_degree(job,facts)
     seasonal=facts.get("summer_2027_relocate",{}).get("value")=="Yes"
     locations=(s["summer_2027_locations"] if summer else s["school_locations"]) if seasonal else s["locations"]

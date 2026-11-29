@@ -7,7 +7,7 @@ from .application_evidence import ats_for
 
 def revalidate(store, *, ats=('lever','ashby'), refresh=True):
     from .policy import eligible
-    from .job_holds import safe_state,hold,clear
+    from .job_holds import safe_state,clear
     from .ashby_guard import screening_snapshot
     from .posting_inspection import inspect
     from .browser_agent_protocol import guard_pending

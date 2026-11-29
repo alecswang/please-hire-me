@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 
-from .util import Blocked, application_identity, digest, safe_document
+from .util import Blocked, application_identity, safe_document
 
 SUPPORTED = frozenset({'text','textarea','email','tel','url','date','number',
     'combobox','select','radio','checkbox','yesno','checkbox-group','file','ashby_education'})

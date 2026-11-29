@@ -571,10 +571,6 @@ class Store:
         self.db.execute('INSERT OR REPLACE INTO writing_answers VALUES(?,?,?)',
                         (self.question_key(host,label,options),answer['value'],json.dumps(answer['provenance'])))
 
-    def field_binding(self, host, label, options):
-        row=self.db.execute('SELECT * FROM field_bindings WHERE id=?',(self.question_key(host,label,options),)).fetchone()
-        return dict(row) if row else None
-
     def bind_field(self, host, label, options, fact_key=None, template_id=None):
         if bool(fact_key)==bool(template_id):raise ValueError('Choose one supported source')
         if fact_key and fact_key not in self.facts():raise ValueError('Unconfirmed fact')
@@ -814,7 +810,7 @@ class Store:
     def prepare(self, job, package):
         from .answers import validate_package
         validate_package(self,job,package)
-        from .retry_authorization import check_package,authorization
+        from .retry_authorization import check_package
         claimed_here=check_package(self,job,package,claim=True)
         try:
             return self._prepare_reserved(job,package)

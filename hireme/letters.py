@@ -6,7 +6,6 @@ import io
 import json
 import re
 from html import escape
-from pathlib import Path
 
 from .answers import _validate_writing, resolve
 from .materials import writing_context_hash

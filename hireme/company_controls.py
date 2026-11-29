@@ -1,7 +1,6 @@
 """Explicit company-boundary changes; attempted evidence is never rewritten."""
 from __future__ import annotations
 
-import json
 
 from .config import validate_settings
 from .store import write_settings

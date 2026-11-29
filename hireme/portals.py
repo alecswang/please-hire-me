@@ -115,7 +115,6 @@ def collect(net, *, workday=True, workday_state=None, pause=None):
                 if len(d['jobPostings']) < 20: break  # last page
 
     # ---- Google Careers (listings embedded in the HTML; no date, so seen-ids) ----
-    import html as _html
     GOOGLE_QUERIES = ['"software engineer" "university graduate"', '"software engineer" "early career"', '"software engineer" "new grad"']
     for q in GOOGLE_QUERIES:
         u = 'https://www.google.com/about/careers/applications/jobs/results/?' + urllib.parse.urlencode({'q': q, 'location': 'United States', 'sort_by': 'date'})

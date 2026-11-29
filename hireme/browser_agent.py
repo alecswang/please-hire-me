@@ -6,7 +6,6 @@ resolved and checked by Python. It never attaches to a personal browser.
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import re
@@ -20,7 +19,7 @@ from .browser_agent_protocol import UIOperation, guard_pending, origin, read_req
 from .browser_observation import ACTIONS, CONTROLS, identity, observe
 from .draft_journal import DraftJournal
 from .provider import LazyProvider
-from .util import Blocked, atomic_json, digest, now, private_dir, public_host, safe_document, textarea_value
+from .util import Blocked, atomic_json, digest, private_dir, public_host, safe_document, textarea_value
 
 
 VERSION=1

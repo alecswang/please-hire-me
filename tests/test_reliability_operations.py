@@ -127,3 +127,36 @@ def test_receipt_candidate_scan_cannot_send_mail_or_change_outcomes(store,job,pa
     result=scan_candidates(store,client_factory=lambda _:SimpleNamespace(email='test@candidate.invalid',service=ReadOnly()))
     assert result['candidates'][0]['application_id']==aid and not result['auto_confirmation_enabled']
     assert store.db.total_changes==before and store.application_record(aid)['state']=='unknown'
+
+
+@pytest.mark.parametrize('failures,expected',[
+    (['transport'],None),                                   # one blip: retried, connected
+    (['transport','transport','transport'],'gmail_unavailable'),
+    (['revoked'],'gmail_reconnect_required'),               # a rejected grant is not retried
+])
+def test_transient_refresh_failures_are_retried_and_not_reported_as_revoked(store,monkeypatch,failures,expected):
+    from hireme import gmail
+    from google.auth.exceptions import RefreshError,TransportError
+    from google.oauth2.credentials import Credentials
+    from tests.test_gmail import Service
+    from datetime import datetime,timedelta,timezone
+    folder=store.root/'integrations'
+    atomic_json(folder/'gmail-account.json',{'email':'test@candidate.invalid'})
+    atomic_json(folder/'gmail-token.json',{'token':'old','token_uri':'https://oauth2.googleapis.com/token','scopes':gmail.SCOPES})
+    credentials=Credentials(token='old',refresh_token='fixture-refresh',token_uri='https://oauth2.googleapis.com/token',
+        client_id='fixture',client_secret='fixture',scopes=gmail.SCOPES,expiry=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(days=1))
+    pending=list(failures);calls=[]
+    def refresh(_):
+        calls.append(True)
+        if pending:
+            kind=pending.pop(0)
+            raise TransportError('synthetic network failure') if kind=='transport' else RefreshError('invalid_grant: synthetic')
+        credentials.token='new';credentials.expiry=datetime.now(timezone.utc).replace(tzinfo=None)+timedelta(hours=1)
+    monkeypatch.setattr(credentials,'refresh',refresh)
+    monkeypatch.setattr(Credentials,'from_authorized_user_info',lambda _:credentials)
+    monkeypatch.setattr(gmail.time,'sleep',lambda seconds:None)
+    monkeypatch.setattr(gmail,'_service',lambda *_:Service('test@candidate.invalid',None))
+    if expected:
+        with pytest.raises(Blocked,match=expected):gmail.GmailClient(store)
+    else:gmail.GmailClient(store)
+    assert len(calls)==(1 if failures==['revoked'] else min(3,len(failures)+1))

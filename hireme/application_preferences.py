@@ -110,7 +110,7 @@ def standard_acknowledgment(field, job, facts):
                                 rf"[\w .’'-]{{1,100}} will process your personal information in accordance with )"
                                 rf"(?:the )?(?P<notice>{notice})\.?", label, re.I)
     combined = re.fullmatch(
-        rf'Acknowledge, confirm, and agree to the following statements\.?', label, re.I) and re.fullmatch(
+        r'Acknowledge, confirm, and agree to the following statements\.?', label, re.I) and re.fullmatch(
         rf'1\. I acknowledge {notice}, and I agree to the processing of my personal data in accordance with it\. '
         r'2\. I confirm that all information provided as part of this application is true and correct\. '
         r'I understand that any willful dishonesty may lead to my application being disqualified\. '

@@ -10,7 +10,6 @@ import json
 import re
 import secrets
 import sqlite3
-from urllib.parse import urlsplit
 
 from .util import Blocked, atomic_json, digest
 

@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
-from urllib.parse import parse_qsl, urlsplit
 
 from .util import Blocked, digest
 from .workday_profiles import NVIDIA, NVIDIA_SITE, PUBLIC_CLIENT_EVIDENCE

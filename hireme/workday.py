@@ -376,7 +376,7 @@ def _selected_job(store,job_id):
 
 def commission(store,repo,job_id):
     """One explicit selected job through normal cycle, lock, limits and reporting."""
-    job=_selected_job(store,job_id)
+    _selected_job(store,job_id)  # validates the selected posting
     settings=store.settings()
     if not settings['live_enabled'] or not settings['remote_drafts']:
         raise Blocked('remote_draft_permission_required','Enable approved draft writes and submissions before commissioning')

@@ -8,7 +8,6 @@ from __future__ import annotations
 from email import policy
 from email.parser import BytesParser
 import hashlib
-import json
 import re
 
 from .approval_boundary import ApprovalBoundary

@@ -165,6 +165,16 @@ def disconnect(store):
     store.event('gmail_disconnected', 'gmail', {})
 
 
+def _transient_refresh_error(error):
+    """Network or server-side refresh failures; a rejected grant is not transient."""
+    try:
+        from google.auth.exceptions import TransportError
+    except ImportError:
+        TransportError=()
+    return (isinstance(error,(TransportError,TimeoutError,ConnectionError))
+            or getattr(error,'retryable',False) is True)
+
+
 class GmailClient:
     def __init__(self, store, service=None):
         self.store = store
@@ -190,14 +200,23 @@ class GmailClient:
                 if not credentials.valid:
                     if not credentials.refresh_token:
                         raise Blocked('gmail_reconnect_required')
-                    credentials.refresh(lambda *args,**kwargs:Request()(*args,**{**kwargs,'timeout':15}))
+                    for attempt in range(3):
+                        try:
+                            credentials.refresh(lambda *args,**kwargs:Request()(*args,**{**kwargs,'timeout':15}))
+                            break
+                        except Exception as error:
+                            if attempt==2 or not _transient_refresh_error(error):raise
+                            time.sleep(2*(attempt+1))
                     refreshed=json.loads(credentials.to_json())
                     if credentials.granted_scopes is not None:refreshed['scopes']=list(credentials.granted_scopes)
                     atomic_json(path, refreshed)
                 service = _service(credentials,store)
             except Blocked:
                 raise
-            except Exception:
+            except Exception as error:
+                # A network failure is not a revoked grant: the next cycle retries.
+                if _transient_refresh_error(error):
+                    raise Blocked('gmail_unavailable', 'Gmail could not be reached; the next cycle retries') from None
                 raise Blocked('gmail_reconnect_required', 'Refresh failed; reconnect Gmail locally') from None
         self.service = service
         actual = service.users().getProfile(userId='me').execute()['emailAddress'].casefold()

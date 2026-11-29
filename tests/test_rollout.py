@@ -106,25 +106,24 @@ def test_restricted_rollout_rejects_local_confirmed_flag_without_native_proof(st
 
 @pytest.mark.parametrize('limits,accepted',[
     ({'max_per_cycle':3,'max_per_day':10,'max_attempts_per_cycle':8},True),
-    ({'max_per_cycle':10,'max_per_day':20,'max_attempts_per_cycle':20},True),
-    ({'max_per_cycle':11,'max_per_day':20,'max_attempts_per_cycle':20},False),
-    ({'max_per_cycle':10,'max_per_day':21,'max_attempts_per_cycle':20},False),
-    ({'max_per_cycle':10,'max_per_day':20,'max_attempts_per_cycle':21},False),
+    ({'max_per_cycle':10,'max_per_day':100,'max_attempts_per_cycle':20},True),
+    ({'max_per_cycle':11,'max_per_day':100,'max_attempts_per_cycle':20},False),
+    ({'max_per_cycle':10,'max_per_day':100,'max_attempts_per_cycle':21},False),
 ])
-def test_twenty_daily_rollout_retains_submission_and_attempt_ceilings(store,job,package,monkeypatch,limits,accepted):
+def test_restricted_rollout_retains_submission_and_attempt_ceilings(store,job,package,monkeypatch,limits,accepted):
     store.update_settings({'allowed_application_ats':['lever'],'stop_on_uncertain_outcome':True,
                            'target_per_cycle':3,'target_per_day':10,**limits})
     aid=store.prepare(job,package);store.begin_submit(aid);store.finish(aid,'confirmed','Synthetic receipt')
     monkeypatch.setattr('hireme.application_evidence.snapshot',lambda s,identity:{'ats':'lever','verification_method':'native_ats_acknowledgement','attempt_id':identity})
     if not accepted:
-        with pytest.raises(ValueError,match='20 submissions per day'):commission(store,'restricted')
+        with pytest.raises(ValueError,match='100 submissions per day'):commission(store,'restricted')
     else:
         record=commission(store,'restricted')
         assert record['proofs']=={'lever':aid}
         monkeypatch.setattr('hireme.connections.status',lambda *a,**k:{'ready':True})
         monkeypatch.setattr('hireme.gmail.check_connection',lambda s:None)
         assert check(store,live=True,job_ids=None)
-        store.update_settings({'max_per_day':21})
+        store.update_settings({'max_per_cycle':11})
         with pytest.raises(Blocked,match='rollout_limits'):
             check(store,live=True,job_ids=None)
 
@@ -275,3 +274,10 @@ def test_failed_connection_check_never_retains_a_reusable_atomic_proof(store,job
     assert store.rollout_connection_proof is None
     with store.transaction():
         with pytest.raises(Blocked,match='rollout_connection_check_required'):check_connections(store)
+
+
+def test_daily_submissions_cannot_exceed_one_hundred(store):
+    from hireme.rollout import MAX_DAILY
+    assert MAX_DAILY==100
+    with pytest.raises(ValueError):
+        store.update_settings({'max_per_day':101})

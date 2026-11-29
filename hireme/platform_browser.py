@@ -175,7 +175,6 @@ class PlatformBrowser(Browser):
         if not self.operation or not self.operation.used:
             return
         request = response.request
-        parsed = urlsplit(request.url)
         if request == self.operation.request:
             self.operation_response = response
 

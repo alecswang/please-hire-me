@@ -17,7 +17,6 @@ import uuid
 from urllib.parse import urljoin, urlsplit
 
 from .approval_boundary import ApprovalBoundary
-from .draft_journal import DraftJournal
 from .util import Blocked, digest, now
 
 
