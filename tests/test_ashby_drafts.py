@@ -1,6 +1,7 @@
 """Public-protocol fixtures: field saves and final submissions are distinct."""
 import hashlib
 import json
+import time
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -1475,6 +1476,11 @@ for(const [command,payload] of Object.entries({lookup,save})){
         b.page.evaluate("document.dispatchEvent(new Event('save'))")
         b.page.locator('html[data-completed=save]').wait_for()
         b.page.wait_for_timeout(100)
+        # The page's fetch can resolve before the worker records the browser's
+        # response event; wait for the recorded outcome on slower runners.
+        deadline=time.monotonic()+5
+        while mode!='unverified_id' and not (d.complete or d.failed) and time.monotonic()<deadline:
+            b.page.wait_for_timeout(50)
         assert len(writes)==(mode!='unverified_id')
         assert d.complete is (mode=='saved')
         assert d.failed is (mode=='wrong_ack')
