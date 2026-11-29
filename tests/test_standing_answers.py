@@ -156,3 +156,21 @@ def test_sat_options_with_a_scale_or_a_range():
     from hireme.answers import _option_value
     assert _option_value('sat_score', '1540', ['Did not take', '1560 out of 1600', '1540 out of 1600']) == '1540 out of 1600'
     assert _option_value('sat_superscore', '1560', ["I don't have SAT score", '<1200', '1201 - 1300', '1501 - 1600']) == '1501 - 1600'
+
+
+def test_relocate_to_the_postings_city_from_confirmed_relocation(facts):
+    label = ('This position requires you to work 5 days per week for the duration of the internship. '
+             'Are you currently located in, or willing to relocate to Pleasanton?✱')
+    job = posting(facts, 'veeva', title='Intern Software Engineer (Summer 2027)', location='California - Pleasanton; United States')
+    # Summer roles use the Summer 2027 relocation fact.
+    assert standing_answers.relocate_to_posting(facts, field(label), job) is None
+    facts.put_facts({'summer_2027_relocate': 'Yes'})
+    answer = resolve(facts, job['host'], field(label), context=job)
+    assert answer['value'] == 'Yes' and 'onsite' in answer['provenance']['derived_from']
+    # A city other than the posting's, unknown requirement wording, or a declined premise abstains.
+    assert standing_answers.relocate_to_posting(facts, field(label.replace('Pleasanton', 'Boston')), job) is None
+    assert standing_answers.relocate_to_posting(facts, field('You must travel weekly. ' + label.split('. ', 1)[1]), job) is None
+    facts.put_facts({'onsite': 'No'})
+    assert standing_answers.relocate_to_posting(facts, field(label), job) is None
+    plain = 'Are you currently located in, or willing to relocate to Pleasanton?'
+    assert standing_answers.relocate_to_posting(facts, field(plain), job)['value'] == 'Yes'

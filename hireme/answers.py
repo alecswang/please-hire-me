@@ -10,7 +10,7 @@ from .field_context import (APPLICANT_VIDEO_LINK, DESIRED_TOTAL_COMPENSATION, EM
 from .answer_context import GENERIC_WORK_COUNTRY, employment_country_question, work_country_location, us_city_location
 
 # Bump when deterministic resolution changes so unattempted holds can recheck.
-AUTOMATIC_ANSWER_VERSION=46
+AUTOMATIC_ANSWER_VERSION=47
 PRIMARY_WORK_LOCATION = re.compile(r'where will you primarily be working from if hired[? *]*', re.I)
 INDUSTRY_YEARS_QUESTION = re.compile(r'how many years of industry experience do you have[? *]*', re.I)
 WRITING_SOURCE_VERSION = 4

@@ -200,6 +200,33 @@ def self_relocation(store, field, job):
     return _answer(themselves[0], facts, posting=digest([job.get('url'), location]))
 
 
+def relocate_to_posting(store, field, job):
+    """"Located in, or willing to relocate to <the posting's city>?" from confirmed relocation."""
+    label = _label(field)
+    match = re.search(r'\bare you (?:currently )?(?:located|based|living) in,? or (?:are you )?willing to relocate to '
+                      r'([A-Z][A-Za-z .\'-]{1,40}?)\s*\?$', label, re.I)
+    options = field.get('options', [])
+    yes = _one(options, r'yes')
+    if not match or not yes or not _one(options, NO) or len(options) != 2:
+        return None
+    city = match[1].strip()
+    location = job.get('location', '')
+    # Only the posting's own city: never a different office named in the question.
+    if not re.search(r'(?<![A-Za-z])' + re.escape(city) + r'(?![A-Za-z])', location, re.I):
+        return None
+    summer = re.search(r'summer\s*2027', job.get('title', ''), re.I)
+    keys = ['summer_2027_relocate' if summer else 'relocate']
+    prefix = label[:match.start()]
+    if prefix.strip():
+        # A stated in-person requirement is part of the premise.
+        if not re.fullmatch(r'this (?:position|role|internship) requires you to work (?:\d|five) days (?:per|a) week'
+                            r'(?: (?:in|at) (?:the|our) office)?(?: for the duration of the internship)?\.\s*', prefix, re.I):
+            return None
+        keys.append('onsite')
+    facts = _facts(store, *keys, value='Yes')
+    return _answer(yes, facts, posting=digest([job.get('url'), location])) if facts else None
+
+
 # Counties for cities wholly inside one county, so the derivation never guesses.
 COUNTIES = {('berkeley', 'ca'): 'Alameda', ('oakland', 'ca'): 'Alameda', ('fremont', 'ca'): 'Alameda',
             ('albany', 'ca'): 'Alameda', ('emeryville', 'ca'): 'Alameda', ('san francisco', 'ca'): 'San Francisco',
@@ -254,4 +281,5 @@ def derived_answer(store, field, job):
         answer = rule(store, field)
         if answer:
             return answer
-    return self_relocation(store, field, job) or annual_compensation(store, field, job)
+    return (self_relocation(store, field, job) or relocate_to_posting(store, field, job)
+            or annual_compensation(store, field, job))
