@@ -104,3 +104,24 @@ def test_optional_seek_bootstrap_is_suppressed_only_for_exact_current_site(chang
     if change=='resource':url=url.replace('/button','/submit')
     request=SimpleNamespace(url=url,method='GET' if change=='method' else 'POST')
     assert optional_provider_bootstrap(JOB,request) is ignored
+
+
+@pytest.mark.parametrize('external,site_id,valid',[
+    # Site ids are case-insensitive: a lowercase saved link is the same site.
+    ('https://synthetic.wd5.myworkdayjobs.com/EXTERNAL/job/California/Compiler-Intern_R123-2','EXTERNAL',True),
+    # The shared myworkdaysite.com form names the same tenant and shard.
+    ('https://wd5.myworkdaysite.com/recruiting/synthetic/External/job/California/Compiler-Intern_R123-2','External',True),
+    ('https://wd5.myworkdaysite.com/en-US/recruiting/synthetic/External/job/California/Compiler-Intern_R123-2','External',True),
+    ('https://wd5.myworkdaysite.com/recruiting/synthetic/External/job/California/Compiler-Intern_R123-2?x=1','External',False),
+    ('https://wd5.myworkdaysite.com/recruiting/othertenant/External/job/California/Compiler-Intern_R123-2','External',False),
+    ('https://wd1.myworkdaysite.com/recruiting/synthetic/External/job/California/Compiler-Intern_R123-2','External',False),
+    ('https://wd5.myworkdaysite.com/recruiting/synthetic/Internal/job/California/Compiler-Intern_R123-2','External',False),
+    ('https://wd5.myworkdaysite.com/recruiting/synthetic/External/job/Texas/Compiler-Intern_R123-2','External',False),
+    ('https://synthetic.wd5.myworkdayjobs.com/External/job/California/Compiler-Intern_R123-2','Internal',False),
+])
+def test_equivalent_workday_url_forms_share_an_identity(external,site_id,valid):
+    info=copy.deepcopy(INFO)
+    info['jobPostingInfo'].update(externalUrl=external,jobPostingSiteId=site_id)
+    identity=public_identity(JOB,info)
+    assert bool(identity) is valid
+    if valid:assert identity['host']=='synthetic.wd5.myworkdayjobs.com' and identity['site']=='External'

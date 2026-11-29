@@ -202,3 +202,16 @@ def test_clearance_postings_need_eligibility_and_no_active_clearance(store, job,
             eligible(posting, store.settings(), store.facts())
     else:
         eligible(posting, store.settings(), store.facts())
+
+
+def test_leading_acronym_names_the_employer_only_in_capitals(store):
+    store.put_facts({'worked_outside_resume': 'No'})
+    ttm = board_job(store, 'TTM Technologies')
+    question = field('Have you ever worked for TTM? If so, please answer the questions below. If not, continue to the next page.*')
+    assert resolve(store, ttm['host'], question, context=ttm)['value'] == 'No'
+    # Lowercase wording is an ordinary word, not this employer's acronym.
+    with pytest.raises(Blocked):
+        resolve(store, ttm['host'], field('Have you ever worked for ttm?'), context=ttm)
+    store.put_history_entry('employment', {'organization': 'TTM Technologies', 'title': 'Intern'}, source='user', confirmed=True)
+    with pytest.raises(Blocked):
+        resolve(store, ttm['host'], question, context=ttm)

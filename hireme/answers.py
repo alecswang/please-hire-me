@@ -10,7 +10,7 @@ from .field_context import (APPLICANT_VIDEO_LINK, DESIRED_TOTAL_COMPENSATION, EM
 from .answer_context import GENERIC_WORK_COUNTRY, employment_country_question, work_country_location, us_city_location
 
 # Bump when deterministic resolution changes so unattempted holds can recheck.
-AUTOMATIC_ANSWER_VERSION = 44
+AUTOMATIC_ANSWER_VERSION=45
 PRIMARY_WORK_LOCATION = re.compile(r'where will you primarily be working from if hired[? *]*', re.I)
 INDUSTRY_YEARS_QUESTION = re.compile(r'how many years of industry experience do you have[? *]*', re.I)
 WRITING_SOURCE_VERSION = 4
@@ -1352,6 +1352,11 @@ def _employer_scope(store,host,label,context,key):
                              or re.search(r'(?<![a-z0-9])'+pattern+r'(?![a-z0-9])',label.casefold()) or brands or us))
     words=re.findall(r'[a-z0-9]+',context.get('company','').casefold())
     short=words[0] if words and len(words[0])>=4 and words[0] not in {'software','university','research','group','technologies','capital'} else None
+    # A capitalized acronym that leads the employer's name ("TTM Technologies",
+    # "IMC Trading") names it only when the question prints it the same way.
+    acronym=re.match(r'\s*([A-Z]{2,3})\b',context.get('company',''))
+    if not short and acronym and len(words)>1 and re.search(r'(?<![A-Za-z0-9])'+acronym.group(1)+r'(?![A-Za-z0-9])',label):
+        short=acronym.group(1).casefold()
     if short and re.search(r'(?<![a-z0-9])'+re.escape(short)+r'(?![a-z0-9])',label.casefold()):named=True
     if named and key=='worked_outside_resume' and not verified_workday:
         targets='|'.join((pattern,re.escape(short) if short else pattern,r'(?:this|your|the) (?:company|organization)',

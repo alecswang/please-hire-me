@@ -79,7 +79,17 @@ def test_same_shard_workday_translation_assets_can_load(resource_type):
     assert asset_read('nvidia.wd5.myworkdayjobs.com',request)
 
 
+def test_shared_www_vendor_bundle_can_load():
+    # Some tenants load their client vendors from www.myworkday.com; without
+    # it the posting never renders and every read times out.
+    request=SimpleNamespace(method='GET',url='https://www.myworkday.com/wday/asset/uic-shared-vendors/shared-vendors.min.js',resource_type='script')
+    assert asset_read('statestreet.wd1.myworkdayjobs.com',request)
+
+
 @pytest.mark.parametrize('url,method,resource_type',[
+    ('https://www.myworkday.com/wday/cxs/account','GET','fetch'),
+    ('https://www.myworkday.com/wday/asset/vendors.js','POST','script'),
+    ('https://www.myworkday.com/wday/asset/vendors.js?next=/account','GET','script'),
     ('https://wd12.myworkdaycdn.com/wday/asset/generic/en-US.json','GET','fetch'),
     ('https://wd5.myworkdaycdn.com/wday/cxs/account','GET','fetch'),
     ('https://wd5.myworkdaycdn.com/wday/asset/../account','GET','fetch'),

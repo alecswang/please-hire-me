@@ -7,22 +7,24 @@ from urllib.parse import urlsplit,urlunsplit
 
 from .browser_observation import observe
 from .util import Blocked,digest
-from .workday_site import site_for_url
+from .workday_site import requisition_key,site_for_url
 
-VERSION=5
+VERSION=6
 
 
 def public_identity(job,data,*,allow_saved=False):
     """Join the official API identity to this exact supplied URL, including variants."""
     try:
         expected=site_for_url(job['url']);info=data['jobPostingInfo']
-        current=site_for_url(info['externalUrl']);anchor=expected.path.rsplit('/',1)[-1]
+        anchor=expected.path.rsplit('/',1)[-1]
         req=info['jobReqId'];title=info['title']
         saved=info.get('jobApplication')
         continuation=(allow_saved and isinstance(saved,dict) and saved.get('draft') is True
             and saved.get('dateCompleted') is None and isinstance(saved.get('id'),str)
             and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._~-]{0,299}',saved['id']))
-        if (current!=expected or info.get('jobPostingId')!=anchor or info.get('jobPostingSiteId')!=expected.site
+        site_id=info.get('jobPostingSiteId')
+        if (requisition_key(info['externalUrl'])!=requisition_key(job['url']) or info.get('jobPostingId')!=anchor
+                or not isinstance(site_id,str) or site_id.casefold()!=expected.site.casefold()
                 or info.get('posted') is not True or not (info.get('canApply') is True or continuation)
                 or not isinstance(req,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}',req)
                 or not re.fullmatch(r'.+_'+re.escape(req)+r'(?:-[0-9]+)?',anchor)

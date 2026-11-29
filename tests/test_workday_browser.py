@@ -36,7 +36,7 @@ def test_workday_static_assets_are_scoped_reads_without_account_or_draft_authori
         def __init__(self,url,method='GET'):self.request=Request(url,method);self.result=None
         def continue_(self):self.result='read'
         def abort(self):self.result='blocked'
-    for host in (shard+'.myworkday.com',shard+'.myworkdaycdn.com'):
+    for host in (shard+'.myworkday.com',shard+'.myworkdaycdn.com','www.myworkday.com','www.myworkdaycdn.com'):
         asset='https://'+host+'/wday/asset/candidate-experience-jobs/cx-jobs.min.js'
         for method in ('GET','HEAD','OPTIONS'):
             route=Route(asset,method);browser._route(route);assert route.result=='read'

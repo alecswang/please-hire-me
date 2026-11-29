@@ -436,7 +436,7 @@ class Browser:
         from .workday import TENANTS
         if self.current_host in TENANTS:
             shard=self.current_host.split('.')[1]
-            if host in {shard+'.myworkday.com',shard+'.myworkdaycdn.com'}:
+            if host in {shard+'.myworkday.com',shard+'.myworkdaycdn.com','www.myworkday.com','www.myworkdaycdn.com'}:
                 static=bool(re.fullmatch(r'/wday/asset/[A-Za-z0-9._/-]+',p.path)) and '..' not in p.path.split('/')
                 return self._continue_route(route) if route.request.method in ('GET','HEAD','OPTIONS') and static and not p.username and not p.password else route.abort()
         if self.current_host in TENANTS and host==self.current_host and route.request.method not in ('GET','HEAD','OPTIONS'):
