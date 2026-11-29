@@ -240,6 +240,9 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
             ranked=unique
             ats_holds=set()
             uncertain_streak={}
+            from .rollout import PROBATION_ATTEMPTS,probation
+            on_probation=probation(store) if live else set()
+            probation_attempts={}
             if live and s['stop_on_uncertain_outcome'] and s['uncertain_stop_scope']=='ats':
                 from .application_evidence import ats_for,quarantined_ats
                 ats_holds=quarantined_ats(store)
@@ -301,6 +304,12 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                                 if ats_for(job['url']) in ats_holds:
                                     screening_skips['ats_verification_pending']+=1
                                     continue
+                            if live and on_probation:
+                                from .application_evidence import ats_for
+                                platform=ats_for(job['url'])
+                                if platform in on_probation and probation_attempts.get(platform,0)>=PROBATION_ATTEMPTS:
+                                    screening_skips['ats_probation']+=1
+                                    continue
                             attempt_started=False
                             stage='screening'
                             try:
@@ -316,6 +325,10 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                                     browser=browser_stack.enter_context(factory(store))
                                 attempts+=1
                                 attempt_started=True
+                                if live and on_probation:
+                                    from .application_evidence import ats_for
+                                    platform=ats_for(job['url'])
+                                    if platform in on_probation:probation_attempts[platform]=probation_attempts.get(platform,0)+1
                                 store.event('application_started',job['id'],{'run_id':rid,'attempt':attempts,'company':job['company'],'title':job['title'],'quality':job.pop('_quality',{})})
                                 outcome=browser.apply(job,live=live)
                                 if live and outcome=='confirmed' and _recorded_outcome(store,job['id'],None)!='confirmed':

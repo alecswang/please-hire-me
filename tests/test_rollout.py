@@ -281,3 +281,54 @@ def test_daily_submissions_cannot_exceed_one_hundred(store):
     assert MAX_DAILY==100
     with pytest.raises(ValueError):
         store.update_settings({'max_per_day':101})
+
+
+def test_unproven_lever_runs_on_probation_one_attempt_per_cycle(store,job,package,monkeypatch):
+    """An enabled Lever with no verified submission is capped until its first proof."""
+    from hireme.rollout import probation
+    store.update_settings({'allowed_application_ats':['greenhouse','lever'],'stop_on_uncertain_outcome':True,
+                           'target_per_cycle':5,'max_per_cycle':5,'max_attempts_per_cycle':10})
+    url='https://job-boards.greenhouse.io/acme/jobs/1'
+    board={**job,'id':digest(url),'url':url,'host':'job-boards.greenhouse.io'};store.upsert_job(board)
+    proof=store.prepare(board,{**package,'job_id':board['id'],'url':url})
+    store.begin_submit(proof);store.finish(proof,'confirmed','Synthetic receipt')
+    store.db.execute("UPDATE applications SET attempted='2026-01-01T00:00:00+00:00' WHERE id=?",(proof,))
+    proven=set()
+    def snapshot(s,identity):
+        lever=identity in proven
+        return {'ats':'lever' if lever else 'greenhouse','attempt_id':identity,
+                'verification_method':'native_ats_acknowledgement' if lever or identity==proof else 'adapter_confirmation'}
+    monkeypatch.setattr('hireme.application_evidence.snapshot',snapshot)
+    monkeypatch.setattr('hireme.connections.status',lambda *a,**k:{'ready':True})
+    monkeypatch.setattr('hireme.gmail.check_connection',lambda s:None)
+    record=commission(store,'restricted')
+    assert record['proofs']=={'greenhouse':proof} and record['probation']==['lever']
+    assert check(store,live=True,job_ids=None) and probation(store)=={'lever'}
+    for i in range(4):
+        store.upsert_job({**job,'id':digest(i),'url':job['url']+'-'+str(i),'company':'Company '+str(i)})
+    visited=[]
+
+    class FixtureBrowser:
+        def __init__(self,s):self.store=s
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def apply(self,selected,live=True):
+            visited.append(selected['id'])
+            aid=self.store.prepare(selected,{**package,'job_id':selected['id'],'url':selected['url']})
+            self.store.begin_submit(aid);self.store.finish(aid,'not_submitted','Synthetic CAPTCHA timeout')
+            return 'not_submitted'
+
+    run=cycle(store,Path('.'),discover=False,browser_factory=FixtureBrowser)
+    assert run['attempts']==1 and len(visited)==1
+    # The first verified Lever submission lifts the cap without recommissioning.
+    store.db.execute("UPDATE applications SET state='confirmed' WHERE job_id=?",(visited[0],))
+    proven.add(store.db.execute('SELECT id FROM applications WHERE job_id=?',(visited[0],)).fetchone()[0])
+    assert probation(store)==set()
+
+
+def test_ashby_and_greenhouse_still_need_a_verified_submission(store,job,package,monkeypatch):
+    store.update_settings({'allowed_application_ats':['ashby','lever'],'stop_on_uncertain_outcome':True})
+    with pytest.raises(ValueError,match='verified native'):commission(store,'restricted')
+    store.update_settings({'allowed_application_ats':['lever','workday']})
+    # Probation never replaces every proof: one proven ATS is required.
+    with pytest.raises(ValueError,match='verified native'):commission(store,'restricted')
