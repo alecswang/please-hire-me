@@ -90,3 +90,32 @@ def test_discovery_source_errors_omit_unknown_exception_payloads(store):
     from hireme.discovery import source_result
     source_result(store, 'fixture:private', error=RuntimeError(SECRET))
     assert store.db.execute('SELECT error FROM sources').fetchone()[0] == 'RuntimeError'
+
+
+def test_presubmit_browser_timeout_retries_on_the_transient_schedule(store, job):
+    from patchright.sync_api import TimeoutError as PlaywrightTimeout
+
+    class TimingOutBrowser:
+        def __init__(self, store): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def apply(self, selected, live=True):
+            raise PlaywrightTimeout('Locator.press_sequentially: Timeout 97650ms exceeded ' + SECRET)
+
+    result = cycle(store, Path('.'), discover=False, live=False, browser_factory=TimingOutBrowser)
+    assert result['reasons'] == {'browser_timeout': 1}
+    held = store.db.execute('SELECT reason, category, retry_at FROM job_holds WHERE job_id=?', (job['id'],)).fetchone()
+    assert held['reason'] == 'browser_timeout' and held['category'] == 'transient' and held['retry_at']
+    assert SECRET not in persisted_diagnostics(store)
+
+
+def test_a_non_library_timeout_error_still_needs_review(store, job):
+    class TimingOutBrowser:
+        def __init__(self, store): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def apply(self, selected, live=True): raise TimeoutError('socket')
+
+    assert cycle(store, Path('.'), discover=False, live=False, browser_factory=TimingOutBrowser)['reasons'] == {'browser_error': 1}
+    held = store.db.execute('SELECT reason, category FROM job_holds WHERE job_id=?', (job['id'],)).fetchone()
+    assert held['reason'] == 'browser_error' and held['category'] == 'review'

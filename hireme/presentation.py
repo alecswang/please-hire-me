@@ -110,6 +110,7 @@ REASON_GUIDANCE = {
     'workday_submit_not_reserved': ('Workday submission was not authorized', 'No final request is allowed without the recorded approved application intent. Review this failure before continuing.'),
     'remote_draft_permission_required': ('Remote draft saves need permission', 'Review the remote-draft setting before allowing the employer to save application fields. This permission does not enable final submissions.'),
     'remote_draft_uncertain': ('The employer draft needs reconciliation', 'Read back and verify the existing saved draft before continuing. New answers or changed facts cannot authorize repeating an uncertain save.'),
+    'browser_timeout': ('The application browser timed out before submitting', 'No application was sent. The worker retries this later; keep the computer awake and plugged in during scheduled runs.'),
     'browser_error': ('The application browser encountered a problem', 'Review the posting and recorded details. Uncertain submissions stay held.'),
     'document_tampered': ('Your stored PDF needs attention', 'Reimport the matching original PDF in Your facts to restore its private copy, then review the application before starting another batch.'),
     'model_budget_exhausted': ('Model allowance reached', 'A fresh allowance can resume model-only work. Missing personal answers remain held until their supporting information changes.'),

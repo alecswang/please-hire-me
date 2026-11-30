@@ -70,6 +70,11 @@ def _candidate_rows(store,ids):
             if job_id in rows:yield rows[job_id]
 
 
+def _browser_timeout(error):
+    """Only the automation library's own timeout, never an arbitrary error named TimeoutError."""
+    return type(error).__name__=='TimeoutError' and type(error).__module__.split('.')[0] in {'patchright','playwright'}
+
+
 def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,max_attempts=None,job_ids=None,requested_generation=None):
     with worker_lock(store.root):
         from .rollout import check as check_rollout
@@ -384,9 +389,14 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                                 # Record the known outcome before cancellation can
                                 # stop this run, including a pause during readback.
                                 store.checkpoint()
-                                reasons['browser_error']=reasons.get('browser_error',0)+1
+                                # A browser timeout before any submit intent (for example
+                                # when the host sleeps mid-form) sent no application; it
+                                # retries on the bounded transient schedule. safe_state
+                                # and ready() still exclude uncertain drafts and outcomes.
+                                reason='browser_timeout' if _browser_timeout(e) else 'browser_error'
+                                reasons[reason]=reasons.get(reason,0)+1
                                 if safe_job_state(store,job['id']):
-                                    store.block(job['id'],'browser_error',type(e).__name__);hold(store,job,'browser_error',type(e).__name__)
+                                    store.block(job['id'],reason,type(e).__name__);hold(store,job,reason,type(e).__name__)
                             state=_recorded_outcome(store,job['id'],None) if live else None
                             if state=='unknown':
                                 from .application_evidence import reconcile_unknowns
