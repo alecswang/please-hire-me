@@ -98,3 +98,19 @@ def test_consecutive_workday_reads_are_spaced(store, monkeypatch):
     monkeypatch.setattr(posting_inspection, 'inspect', lambda s, job: job)
     posting_inspection.refresh_candidates(store, rows(store, jobs), store.settings(), 10)
     assert len(waits) == 1 and 0 < waits[0] <= posting_inspection.WORKDAY_READ_SPACING
+
+
+@pytest.mark.parametrize('detail,signal', [
+    ("Workday's edge challenged the automated browser (posting record); no request is retried", 'challenge'),
+    ('Workday is rate limiting this connection (HTTP 429 on the posting page); no request is retried', 'http_429'),
+])
+def test_rate_limit_event_records_which_signal_fired(store, monkeypatch, detail, signal):
+    import json
+    store.update_settings({'allowed_application_ats': ['ashby', 'greenhouse', 'workday']})
+    jobs = [workday_job(store, 'alpha')]
+
+    def inspect(s, job): raise Blocked('workday_rate_limited', detail)
+    monkeypatch.setattr(posting_inspection, 'inspect', inspect)
+    posting_inspection.refresh_candidates(store, rows(store, jobs), store.settings(), 10)
+    event = json.loads(store.db.execute("SELECT detail FROM events WHERE kind='workday_rate_limited'").fetchone()[0])
+    assert event['signal'] == signal and workday_backoff_until(store) is not None

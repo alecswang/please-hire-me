@@ -206,3 +206,16 @@ def test_configured_employers_other_public_sites_and_locale_case():
     # The reviewed native controller stays bound to its own career site.
     with pytest.raises(ValueError):
         site_for_url('https://nvidia.wd5.myworkdayjobs.com/Other_Site/job/US-CA-Santa-Clara/Synthetic_JR12345')
+
+
+@pytest.mark.parametrize('result,signal',[
+    ({'status':403,'data':None,'challenge':True},'challenged the automated browser'),
+    ({'status':429,'data':None,'challenge':True},'challenged the automated browser'),
+    ({'status':429,'data':None},'HTTP 429 on the posting record'),
+])
+def test_edge_challenge_and_rate_limit_stay_distinguishable(result,signal):
+    from hireme.workday_browser_posting import verified_posting
+    page=SimpleNamespace(evaluate=lambda *args,**kwargs:result)
+    with pytest.raises(Blocked) as error:
+        verified_posting(page,{'url':URL,'title':TITLE},lambda:None)
+    assert error.value.reason=='workday_rate_limited' and signal in error.value.detail

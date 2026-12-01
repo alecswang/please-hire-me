@@ -403,11 +403,13 @@ def workday_quiet_until(store):
     return None
 
 
-def record_workday_rate_limit(store,source):
-    """Any Workday 429 backs off every Workday read: it throttles by client address."""
+def record_workday_rate_limit(store,source,signal=None):
+    """Any Workday 429 or edge challenge backs off every Workday read: both apply by client address."""
     _,previous=_workday_portal_due(store,time.time())
     _record_workday_portal(store,{'rate_limited':True,'retry_after':None,'requests':0},previous,time.time())
-    store.event('workday_rate_limited',WORKDAY_PORTAL_SOURCE,{'source':source,'until':workday_backoff_until(store)})
+    detail={'source':source,'until':workday_backoff_until(store)}
+    if signal in {'http_429','challenge'}:detail['signal']=signal
+    store.event('workday_rate_limited',WORKDAY_PORTAL_SOURCE,detail)
 
 
 def sweep_portals(store,net=None):

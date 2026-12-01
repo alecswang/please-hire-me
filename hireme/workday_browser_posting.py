@@ -51,8 +51,11 @@ def verified_posting(page,job,checkpoint,*,saved_application=None):
     identity=None;saved_proof=None
     questionnaires={}
     status=result.get('status') if isinstance(result,dict) else None
-    if status==429 or isinstance(result,dict) and result.get('challenge') is True:
-        raise Blocked('workday_rate_limited','Workday is rate limiting this connection (HTTP 429); no request is retried')
+    if isinstance(result,dict) and result.get('challenge') is True:
+        from .posting_inspection import CHALLENGED
+        raise Blocked('workday_rate_limited',CHALLENGED+' (posting record); no request is retried')
+    if status==429:
+        raise Blocked('workday_rate_limited','Workday is rate limiting this connection (HTTP 429 on the posting record); no request is retried')
     if status==403:
         # Only Workday's own JSON refusal closes a requisition. An edge or
         # HTML denial is unverified and read again in a later cycle.
