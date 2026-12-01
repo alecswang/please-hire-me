@@ -211,6 +211,9 @@ CONFIRMED=re.compile(
     r"now that you['’]ve taken the first step by submitting your application,\s+"
     r"(?:our|the) team will carefully review your r[eé]sum[eé] and qualifications\b|"
     r"(?:your |the )?application (?:has been |was )?(?:successfully )?(?:submitted|received)\b|"
+    # Some receipts name the employer: "Your Gusto application has been
+    # successfully submitted". The completed verb phrase stays mandatory.
+    r"your [^.!?\n]{1,60}? application (?:has been|was) (?:successfully )?(?:submitted|received)\b|"
     r"we(?: (?:have |have successfully |successfully )?|['’]ve (?:successfully )?)received your application\b|"
     r"we now have your application\s+and will review it\b|"
     r"you have successfully applied\b)",re.I)

@@ -8,7 +8,7 @@ from .util import Blocked, company_normalizer
 # Bump when eligibility semantics change, independently of form/answer mapping.
 ELIGIBILITY_VERSION = 27
 CITIZENSHIP_VERSION = 3
-SUMMER_SCOPE_VERSION = 13
+SUMMER_SCOPE_VERSION = 14
 LOCATION_POLICY_VERSION = 6
 ROLE_SCOPE_VERSION = 14
 EMPLOYMENT_KIND_VERSION = 1
@@ -620,6 +620,10 @@ def employment_kind(job):
     return 'new-grad'
 
 
+SEASONLESS_SOURCES=('ash:','consider:','gh:','lv:','simplify:','portal:','tech-internships:')
+SEASONLESS_IDENTITIES={'job-boards.greenhouse.io','jobs.lever.co'}
+
+
 def listing_scope(job,s,*,metadata=False):
     title=job.get('title','')
     clean=re.sub(r"member of technical staff|technical staff", "",title,flags=re.I)
@@ -630,14 +634,19 @@ def listing_scope(job,s,*,metadata=False):
         summer=summer or any(re.search(r'\bsummer\s*2027\b|\b2027\s*summer\b',str(term),re.I) for term in job.get('terms',[]))
     accepted=kind in s['seniority'] or internship and summer and 'summer-internship' in s['seniority']
     if (not accepted and metadata and internship and 'summer-internship' in s['seniority']
-            and job.get('source','').startswith(('ash:','consider:')) and not job.get('terms')
+            and job.get('source','').startswith(SEASONLESS_SOURCES) and job.get('terms') in (None,[],['N/A'])
             and not re.search(r'\b(?:winter|spring|summer|fall|autumn|20(?!27\b)\d{2})\b|[’\']\d{2}\b',title,re.I)):
-        # An aggregator can omit the season from an exact Ashby requisition.
-        # Admit it to the bounded public detail check. The employer posting
-        # must still establish the term before eligibility can succeed.
+        # Lists and boards can omit the season from an exact requisition
+        # (Simplify writes "N/A"). Admit it to the bounded public detail check.
+        # The employer posting must still establish Summer 2027 before
+        # eligibility can succeed.
         from .posting_inspection import needs_details
         from .util import application_identity
-        accepted=job.get('host')=='jobs.ashbyhq.com' and application_identity(job.get('url',''))[0]=='ashby' and needs_details(job)
+        from .workday_site import is_workday_url
+        identity=application_identity(job.get('url',''))[0]
+        exact=(identity=='ashby' and job.get('host')=='jobs.ashbyhq.com' or identity in SEASONLESS_IDENTITIES
+               or is_workday_url(job.get('url','')))
+        accepted=exact and needs_details(job)
     if not accepted:
         raise Blocked({'internship':'internship_out_of_scope','part-time':'parttime_out_of_scope','new-grad':'fulltime_out_of_scope'}[kind])
     if not _role_matches(job,s['roles'],metadata=metadata):raise Blocked('role_mismatch')

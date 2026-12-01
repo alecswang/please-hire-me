@@ -3,10 +3,20 @@ from __future__ import annotations
 
 import re
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from .util import Blocked,canonical_url,now
+
+
+WORKDAY_READ_SPACING=20
+
+
+def _wait(store,seconds):
+    deadline=time.monotonic()+max(0,seconds)
+    while time.monotonic()<deadline:
+        store.checkpoint();time.sleep(min(1,deadline-time.monotonic()))
 
 
 def needs_details(job):
@@ -103,12 +113,14 @@ def refresh_candidates(store,rows,settings,limit):
     ashby_snapshot=screening_snapshot(store)
     pay_checked_after=(datetime.now(timezone.utc)-timedelta(hours=12)).isoformat()
     pending_writes=pending_write_jobs(store)
-    from .discovery import record_workday_rate_limit,workday_backoff_until
-    workday_paused=workday_backoff_until(store) is not None
+    from .discovery import record_workday_rate_limit,workday_quiet_until
+    workday_paused=workday_quiet_until(store) is not None
+    last_workday_read=None
     for row in rows:
         if read>=limit:break
         job=json.loads(row['payload'])
-        if workday_paused and job['host'].endswith('.myworkdayjobs.com'):continue
+        workday=job['host'].endswith('.myworkdayjobs.com')
+        if workday_paused and workday:continue
         stale=(job['host']=='jobs.ashbyhq.com' and store.db.execute(
             "SELECT 1 FROM job_holds WHERE job_id=? AND reason='posting_changed_review'",(job['id'],)).fetchone())
         if not (needs_details(job) or stale):
@@ -138,6 +150,11 @@ def refresh_candidates(store,rows,settings,limit):
             listing_scope(job,settings,metadata=True)
             check_degree(job,store.facts(),title_only=True)
         except Blocked:continue
+        if workday:
+            # Space Workday reads apart; each loads a page and its API record.
+            if last_workday_read is not None:
+                _wait(store,last_workday_read+WORKDAY_READ_SPACING-time.monotonic())
+            last_workday_read=time.monotonic()
         store.checkpoint();read+=1
         try:
             verified=inspect(store,job)

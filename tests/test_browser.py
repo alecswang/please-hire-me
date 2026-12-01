@@ -88,6 +88,8 @@ def _wait_fixture_submission(browser):
     'Thank you for applying. Please complete your application.',
     'Thank you for applying. To submit your application, verify your email.',
     "We couldn't submit your application. Thank you for applying.",
+    'Thanks for applying! Your Gusto application has not been submitted.',
+    'Your Gusto application will be submitted after you verify your email.',
 ])
 def test_custom_receipt_requires_both_completed_acknowledgement_and_review(text):
     assert not submission_receipt(text)
@@ -97,6 +99,8 @@ def test_custom_receipt_requires_both_completed_acknowledgement_and_review(text)
     'Thank you for applying to Acme!',
     'Thank you for submitting your application.',
     'Your application has been successfully submitted.',
+    'Thanks for applying!\n\nYour Gusto application has been successfully submitted and will be reviewed soon.',
+    'Your Acme, Inc. application was received.',
     'Application received!',
     'We have received your application.',
     'You have successfully applied to Acme.',

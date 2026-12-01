@@ -310,9 +310,9 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                                     screening_skips['ats_verification_pending']+=1
                                     continue
                             if live and job['host'].endswith('.myworkdayjobs.com'):
-                                from .discovery import workday_backoff_until
-                                if workday_backoff_until(store) is not None:
-                                    screening_skips['workday_rate_limited']+=1
+                                from .discovery import workday_backoff_until,workday_quiet_until
+                                if workday_quiet_until(store) is not None:
+                                    screening_skips['workday_rate_limited' if workday_backoff_until(store) is not None else 'workday_quiet']+=1
                                     continue
                             if live and on_probation:
                                 from .application_evidence import ats_for

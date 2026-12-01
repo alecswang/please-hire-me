@@ -352,6 +352,10 @@ WORKDAY_PORTAL_SOURCE='portals:workday'
 # after a 429 wait for Retry-After or an exponential backoff (6h..48h).
 WORKDAY_PORTAL_INTERVAL={True:6*3600,False:24*3600}
 WORKDAY_PORTAL_MAX_BACKOFF=48*3600
+# Workday throttles by client address. Right after a portal sweep, the next
+# detail read reliably trips its limit, so no other Workday traffic follows a
+# sweep until this quiet window passes; the sweep itself runs every 6 hours.
+WORKDAY_SWEEP_QUIET=30*60
 
 
 def _workday_portal_due(store,checked):
@@ -376,6 +380,7 @@ def _record_workday_portal(store,state,previous,checked):
     else:
         payload={'failure_count':0,'last_success':now(),'requests':state['requests'],
                  'next_check':checked+WORKDAY_PORTAL_INTERVAL[in_scope]}
+        if state['requests']:payload['swept_at']=time.time()
         status,error='ok',''
     store.db.execute("INSERT INTO sources VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,checked=excluded.checked,error=excluded.error,payload=excluded.payload",
                      (WORKDAY_PORTAL_SOURCE,status,now(),error,json.dumps(payload)))
@@ -386,6 +391,16 @@ def workday_backoff_until(store):
     due,payload=_workday_portal_due(store,time.time())
     if due or payload.get('failure_kind')!='rate_limited':return None
     return payload['next_check']
+
+
+def workday_quiet_until(store):
+    """When Workday may next be contacted: the 429 backoff or the post-sweep quiet window."""
+    backoff=workday_backoff_until(store)
+    if backoff is not None:return backoff
+    _,payload=_workday_portal_due(store,time.time())
+    swept=payload.get('swept_at')
+    if isinstance(swept,(int,float)) and swept+WORKDAY_SWEEP_QUIET>time.time():return swept+WORKDAY_SWEEP_QUIET
+    return None
 
 
 def record_workday_rate_limit(store,source):

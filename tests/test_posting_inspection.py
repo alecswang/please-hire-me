@@ -270,3 +270,25 @@ def test_anonymous_workday_refresh_preserves_exact_official_identity(store,monke
     assert result['title']==canonical and result['_workday_public_identity']['requisition_id']=='R123'
     assert result['description']=='Build Python and TypeScript software.'
     assert not store.db.execute('SELECT 1 FROM applications').fetchone()
+
+
+@pytest.mark.parametrize('url,source', [
+    ('https://job-boards.greenhouse.io/fixture/jobs/4012345', 'simplify:internships'),
+    ('https://jobs.lever.co/fixture/12345678-1234-1234-1234-123456789abc', 'simplify:internships'),
+    ('https://fixture.wd5.myworkdayjobs.com/External/job/Austin-TX/Software-Engineer-Intern_R1234', 'simplify:internships'),
+    ('https://fixture.wd1.myworkdayjobs.com/en-US/External/job/US-CA/Software-Engineer-Intern_R9', 'consider:fixture'),
+])
+def test_unspecified_term_on_an_exact_requisition_is_read_not_excluded(store, job, url, source):
+    from hireme.discovery import posting
+    store.update_settings({'seniority': ['summer-internship']})
+    item = {**posting(url, 'Fixture', 'Software Engineer Intern', job['location'], source), 'terms': ['N/A']}
+    assert needs_details(item)
+    assert listing_scope(item, store.settings(), metadata=True) == ('internship', False)
+    # Reading is not eligibility: the employer posting must establish Summer 2027.
+    with pytest.raises(Blocked, match='internship_out_of_scope'):
+        eligible(item, store.settings(), store.facts())
+    for invalid in ({**item, 'terms': ['Fall 2026']}, {**item, 'title': 'Software Engineer Intern (Spring)'},
+                    {**item, 'title': "Software Engineer Intern '26"}, {**item, 'description': 'A Fall 2026 internship building APIs.'},
+                    {**item, 'url': 'https://example.com/jobs/1', 'host': 'example.com'}):
+        with pytest.raises(Blocked, match='internship_out_of_scope'):
+            listing_scope(invalid, store.settings(), metadata=True)
