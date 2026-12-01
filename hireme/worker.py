@@ -29,33 +29,58 @@ def _recorded_outcome(store, job_id, fallback):
     return state if state in {'confirmed', 'not_submitted', 'unknown', 'awaiting_verification'} else fallback
 
 
-def _application_ids(store,query,selected,scope,prefer_internships=False,*,budget=None):
+# Holds that almost never change: a senior or full-time posting stays out of
+# scope. They rotate through their own smaller share of the backlog window so
+# that holds a settings, facts or policy change can release are seen sooner.
+STABLE_HOLDS=frozenset({'seniority_mismatch','fulltime_out_of_scope'})
+
+
+def _rotation(ids,cursor,count):
+    ids.sort();count=min(count,len(ids))
+    position=bisect_right(ids,cursor or '')
+    return (ids[position:position+count]+ids[:max(0,count-len(ids)+position)])[:count]
+
+
+def _application_ids(store,query,selected,scope,prefer_internships=False,*,budget=None,paused_ats=()):
+    """Choose this run's screening window: new postings first, then rotating holds.
+
+    Returns (ids, excluded, deferred, cursor). ``paused_ats`` postings cannot be
+    read or applied to in this run, so they are deferred instead of filling the
+    window. ``cursor`` is the backlog position to record, or None.
+    """
     from .application_evidence import ats_for
     priority="CASE WHEN source IN ('tech-internships:summer','simplify:internships') THEN 0 ELSE 1 END," if prefer_internships else ''
     rows=store.db.execute(query+' ORDER BY '+priority+'score DESC,first_seen DESC',selected)
-    enabled=set(scope)
-    candidates=[];held=[];excluded=0
+    enabled=set(scope);paused=set(paused_ats)
+    candidates=[];held=[];stable=[];excluded=0;waiting=0
     for row in rows:
-        if enabled and ats_for(row['url']) not in enabled:
+        platform=ats_for(row['url'])
+        if enabled and platform not in enabled:
             excluded+=1
+        elif platform in paused:
+            waiting+=1
         elif budget is not None and row['status']=='blocked':
-            held.append(row['id'])
+            reason=row['hold_reason'] if 'hold_reason' in row.keys() else None
+            (stable if reason in STABLE_HOLDS else held).append(row['id'])
         else:
             candidates.append(row['id'])
-    if budget is None or len(candidates)+len(held)<=budget:
-        return candidates+held,excluded,0,None
+    if budget is None or len(candidates)+len(held)+len(stable)<=budget:
+        return candidates+held+stable,excluded,waiting,None
 
-    # New opportunities get the majority of each pass. A durable cursor
-    # lets unchanged holds age out of this window without losing their place.
-    new_limit=budget-min(len(held),budget//4)
+    # New opportunities get the majority of each pass. Durable cursors let
+    # unchanged holds age out of this window without losing their place.
+    new_limit=budget-min(len(held)+len(stable),budget//4)
     current=candidates[:new_limit]
     remaining=budget-len(current)
     latest=store.db.execute("SELECT detail FROM events WHERE kind='screening_backlog_cursor' AND subject='worker' ORDER BY seq DESC LIMIT 1").fetchone()
-    cursor=json.loads(latest[0]).get('job_id','') if latest else ''
-    held.sort()
-    position=bisect_right(held,cursor)
-    backlog=(held[position:position+remaining]+held[:max(0,remaining-len(held)+position)])[:remaining]
-    return current+backlog,excluded,len(candidates)+len(held)-len(current)-len(backlog),backlog[-1] if backlog else None
+    saved=json.loads(latest[0]) if latest else {}
+    stable_slots=min(len(stable),remaining//4)
+    volatile=_rotation(held,saved.get('job_id',''),remaining-stable_slots)
+    settled=_rotation(stable,saved.get('stable_job_id',''),remaining-len(volatile))
+    cursor={'job_id':volatile[-1] if volatile else saved.get('job_id',''),
+            'stable_job_id':settled[-1] if settled else saved.get('stable_job_id','')}
+    deferred=len(candidates)+len(held)+len(stable)-len(current)-len(volatile)-len(settled)+waiting
+    return current+volatile+settled,excluded,deferred,cursor if volatile or settled else None
 
 
 def _candidate_rows(store,ids):
@@ -176,12 +201,16 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                     finally:store.run_deadline=cycle_deadline
                 finish_phase('discovery')
             discovered_count=store.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]-jobs_before if discover else 0
-            query="SELECT id,url,status FROM jobs WHERE status IN ('discovered','blocked','prepared') AND id NOT IN (SELECT job_id FROM job_decisions)"
+            query=("SELECT id,url,status,(SELECT reason FROM job_holds WHERE job_id=jobs.id) AS hold_reason FROM jobs "
+                   "WHERE status IN ('discovered','blocked','prepared') AND id NOT IN (SELECT job_id FROM job_decisions)")
             selected=tuple(job_ids or ())
             if selected:query+=' AND id IN ('+','.join('?' for _ in selected)+')'
             enter_phase('screening')
             budget=None if selected else max(192,min(640,24*max_attempts))
-            ids,excluded,screening_deferred,backlog_cursor=_application_ids(store,query,selected,s['allowed_application_ats'],focused,budget=budget)
+            from .discovery import workday_quiet_until
+            paused_ats=('workday',) if not selected and workday_quiet_until(store) is not None else ()
+            ids,excluded,screening_deferred,backlog_cursor=_application_ids(store,query,selected,s['allowed_application_ats'],focused,
+                                                                            budget=budget,paused_ats=paused_ats)
             from .job_holds import upgrade_information_holds,upgrade_scope_holds
             upgrade_scope_holds(store,ids)
             upgrade_information_holds(store,ids)
@@ -256,7 +285,7 @@ def cycle(store,repo,discover=True,live=True,limit=None,browser_factory=Browser,
                 ranked=ready_ranked
             eligible_count=len(ranked)
             if backlog_cursor:
-                store.event('screening_backlog_cursor','worker',{'job_id':backlog_cursor})
+                store.event('screening_backlog_cursor','worker',backlog_cursor)
             finish_phase('ranking')
             today=datetime.now(ZoneInfo(s['timezone'])).date()
             sent_today=sum(1 for r in store.db.execute("SELECT attempted FROM application_records WHERE state='confirmed'")

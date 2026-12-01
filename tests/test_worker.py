@@ -18,10 +18,71 @@ def test_broad_screening_window_prioritizes_new_jobs_and_rotates_holds(store, jo
     first,excluded,deferred,cursor=_application_ids(store,query,(),[],budget=4)
     assert (len(first),excluded,deferred)==(4,0,8)
     assert all(jid >= 'job-08' for jid in first[:3])
-    assert cursor==first[3]=='job-00'
-    store.event('screening_backlog_cursor','worker',{'job_id':cursor})
+    assert cursor['job_id']==first[3]=='job-00'
+    store.event('screening_backlog_cursor','worker',cursor)
     second,_,_,cursor=_application_ids(store,query,(),[],budget=4)
-    assert second[:3]==first[:3] and cursor==second[3]=='job-01'
+    assert second[:3]==first[:3] and cursor['job_id']==second[3]=='job-01'
+
+
+def test_backlog_window_reaches_changeable_holds_before_stable_exclusions(store, job):
+    from hireme.worker import _application_ids
+
+    with store.transaction():
+        for number in range(40):
+            jid=f'held-{number:02d}'
+            store.upsert_job({**job,'id':jid,'url':job['url']+str(number)})
+            store.db.execute("UPDATE jobs SET status='blocked' WHERE id=?",(jid,))
+            reason='seniority_mismatch' if number<36 else 'ats_out_of_scope'
+            store.db.execute("INSERT INTO job_holds VALUES(?,?,?,?,?,?,?,?)",(jid,'eligibility',reason,'',0,None,'{}','2026-01-01'))
+        store.upsert_job({**job,'id':'new-0','url':job['url']+'new'})
+    query=("SELECT id,url,status,(SELECT reason FROM job_holds WHERE job_id=jobs.id) AS hold_reason FROM jobs "
+           "WHERE id LIKE 'held-%' OR id LIKE 'new-%'")
+    ids,_,deferred,cursor=_application_ids(store,query,(),[],budget=9)
+    # One new posting, all four changeable holds, then stable holds in rotation.
+    assert ids[0]=='new-0' and set(ids[1:5])=={'held-36','held-37','held-38','held-39'}
+    assert all(jid<'held-36' for jid in ids[5:]) and len(ids)==9 and deferred==32
+    store.event('screening_backlog_cursor','worker',cursor)
+    again,_,_,cursor=_application_ids(store,query,(),[],budget=9)
+    assert set(again[1:5])=={'held-36','held-37','held-38','held-39'}
+    assert again[5]>ids[-1] and cursor['stable_job_id']==again[-1]
+
+
+def test_paused_workday_postings_cannot_fill_the_screening_window(store, job):
+    from hireme.worker import _application_ids
+
+    # Newer unread Workday postings would otherwise rank first by first_seen.
+    with store.transaction():
+        for number in range(3):
+            url=f'https://jobs.ashbyhq.com/acme/{number:08d}-1111-4111-8111-111111111111'
+            store.upsert_job({**job,'id':f'ashby-{number}','url':url,'host':'jobs.ashbyhq.com'})
+        for number in range(6):
+            url=f'https://acme.wd1.myworkdayjobs.com/en-US/careers/job/Remote/Intern_R{number}'
+            store.upsert_job({**job,'id':f'workday-{number}','url':url,'host':'acme.wd1.myworkdayjobs.com'})
+        store.db.execute("UPDATE jobs SET first_seen='2026-01-01' WHERE id LIKE 'ashby-%'")
+        store.db.execute("UPDATE jobs SET first_seen='2026-02-01' WHERE id LIKE 'workday-%'")
+        store.db.execute("UPDATE jobs SET status='blocked' WHERE id='workday-5'")
+    query="SELECT id,url,status FROM jobs WHERE id LIKE 'ashby-%' OR id LIKE 'workday-%'"
+    scope=['ashby','workday']
+    normal,_,deferred,_=_application_ids(store,query,(),scope,budget=4)
+    assert sum(jid.startswith('workday-') for jid in normal)==4 and deferred==5
+    paused,_,deferred,_=_application_ids(store,query,(),scope,budget=4,paused_ats=('workday',))
+    assert sorted(paused)==['ashby-0','ashby-1','ashby-2'] and deferred==6
+
+
+def test_cycle_defers_workday_postings_while_reads_are_quiet(store, job, monkeypatch):
+    import hireme.worker as worker
+    seen={}
+    real=worker._application_ids
+    def spy(*args,**kwargs):
+        seen['paused_ats']=kwargs.get('paused_ats')
+        return real(*args,**kwargs)
+    monkeypatch.setattr(worker,'_application_ids',spy)
+    monkeypatch.setattr('hireme.discovery.workday_quiet_until',lambda store:4102444800)
+    cycle(store,Path('.'),discover=False,live=False,limit=0)
+    assert seen['paused_ats']==('workday',)
+    monkeypatch.setattr('hireme.discovery.workday_quiet_until',lambda store:None)
+    cycle(store,Path('.'),discover=False,live=False,limit=0)
+    assert seen['paused_ats']==()
 
 
 def test_cycle_budget_is_code_not_prompt(store,job,package):
